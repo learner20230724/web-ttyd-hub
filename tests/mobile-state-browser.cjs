@@ -252,7 +252,6 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
         await otherView.tap();
         assert.equal(await activeView.count(), 1);
         assert.equal(await activeView.textContent(), full ? '全文' : '回答');
-        assert.equal(await f.page.evaluate(() => JSON.parse(localStorage.getItem('web-ttyd-hub.mobile-reading.v1')).showExecution), full);
         if (full) await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor({ timeout: 1000 });
         else {
           await f.page.locator('.answer-placeholder').waitFor({ timeout: 1000 });
@@ -278,7 +277,9 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       f.answersAvailable(true);
       await f.page.getByText('精简回答 reader 版本 1', { exact: true }).waitFor();
       assert.equal(await activeView.textContent(), '回答');
-      assert.equal(await f.page.evaluate(() => JSON.parse(localStorage.getItem('web-ttyd-hub.mobile-reading.v1')).showExecution), false);
+      await f.page.reload();
+      await f.page.getByText('精简回答 reader 版本 1', { exact: true }).waitFor();
+      assert.equal(await activeView.textContent(), '回答');
       assert.equal(f.inputs, 0);
     });
     await experiment('a bound empty thread has a genuine empty answer state', { emptyAnswers: true }, async f => {

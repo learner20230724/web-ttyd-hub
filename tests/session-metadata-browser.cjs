@@ -49,11 +49,34 @@ const createdAt = '2026-10-20T00:00:00Z';
       await page.goto(url);
       await page.waitForFunction(() => JSON.parse(localStorage.getItem('web-ttyd-hub.session-metadata.v1'))?.sessions.length === 2);
       assert.equal(await page.locator('[data-session-id="background"].pinned').count(), 1);
+      const viewButton = label => page.locator('.reading-views button').filter({ hasText: label });
+      const verifyView = async label => {
+        await page.locator('.reading-views button[aria-pressed="true"]').filter({ hasText: label }).waitFor();
+        const panel = label === '回答' ? '.mobile-reading[data-view="answer"]'
+          : mobile ? '.mobile-reading[data-view="full"]' : '.terminal-host';
+        await page.locator(panel).waitFor();
+      };
+      const openSession = async name => {
+        const menu = page.getByRole('button', { name: '会话列表', exact: true });
+        if (await menu.getAttribute('aria-expanded') === 'false') await menu.click();
+        await page.locator(`[data-session-id="${name}"]`).click();
+      };
+      await verifyView('回答');
+      await viewButton('全文').click();
+      await verifyView('全文');
+      await openSession('background');
+      await verifyView('回答');
+      await viewButton('回答').click();
+      await openSession('reader');
+      await verifyView('全文');
+      await page.reload();
+      await verifyView('全文');
       await page.close(); // Discard the page process and its memory cache.
       held = true; blockSockets = true;
       const writesBefore = readWrites;
       page = await context.newPage();
       await page.goto(url);
+      await verifyView('全文');
       await page.locator('[data-session-id="reader"].active').waitFor({ state: 'attached', timeout: 1500 });
       assert.equal(await page.locator('[data-session-id="background"].pinned').count(), 1);
       await page.locator('[data-session-id="reader"]').getByText(/待同步/).waitFor({ state: 'attached', timeout: 1500 });
@@ -84,6 +107,11 @@ const createdAt = '2026-10-20T00:00:00Z';
           'Synchronous cache hydration without a selected session immediately opens the restored list');
         await page.locator('[data-session-id="reader"]').waitFor({ state: 'visible', timeout: 1500 });
       }
+      held = false; pending.splice(0).forEach(send => send());
+      await openSession('reader');
+      await verifyView('回答');
+      await openSession('background');
+      await verifyView('回答');
       await context.close();
       sessions[0].createdAt = createdAt;
       console.log(`PASS ${mobile ? 'phone' : 'desktop'} cold reopen restores selection/list/pins before network, shows cached status without reads, then reconciles and rejects replacement generations`);

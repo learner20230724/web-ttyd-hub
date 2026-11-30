@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, provide, nextTick, watch, defineAsyncComponent } from "vue";
 import { draftKey } from './utils/session-drafts.mjs';
+import { scopedStorageKey } from './utils/session-metadata.mjs';
 import Sidebar from "./components/Sidebar.vue";
 import MobileTerminal from "./components/MobileTerminal.vue";
 const TerminalView = defineAsyncComponent(() => import("./components/TerminalView.vue"));
@@ -19,18 +20,37 @@ const navigationOpen = ref(false);
 const isMobile = window.matchMedia('(pointer: coarse)').matches;
 const selected = computed(() => store.sessions.find(s => s.name === store.current));
 const codexSelected = computed(() => selected.value?.shell === 'codex' || selected.value?.activity?.detected);
-const desktopChoice = ref(null);
-watch([() => store.current, () => selected.value?.createdAt], () => { desktopChoice.value = null; });
+const viewPrefix = scopedStorageKey('web-ttyd-hub.session-view.v1');
+const viewKey = computed(() => {
+  const session = selected.value;
+  return session?.createdAt ? viewPrefix + ':' + JSON.stringify([session.name, session.createdAt]) : '';
+});
+const unsavedChoices = new Map();
+const sessionChoice = ref(null);
+watch(viewKey, key => {
+  sessionChoice.value = unsavedChoices.get(key) || null;
+  if (key && !sessionChoice.value) {
+    try { sessionChoice.value = localStorage.getItem(key); } catch {}
+  }
+}, { immediate: true, flush: 'sync' });
 const readingPositions = new Map();
 const readingRefresh = ref(0);
-const mobileFull = ref(savedReading.showExecution === true);
-const view = computed(() => isMobile ? (mobileFull.value ? 'full' : 'answer')
-  : desktopChoice.value || (codexSelected.value ? 'answer' : 'full'));
+const view = computed(() => {
+  if (!isMobile && !codexSelected.value) return 'full';
+  const choice = sessionChoice.value;
+  if (choice === 'full' || choice === 'answer') return choice;
+  return isMobile && savedReading.showExecution === true ? 'full' : 'answer';
+});
 // A running desktop session owns a VT grid. Only stopped sessions need the read-only history fallback.
 const useReader = computed(() => isMobile || view.value === 'answer' || (selected.value && selected.value.status !== 'running'));
 function selectView(next) {
-  if (isMobile) mobileFull.value = next === 'full';
-  else desktopChoice.value = next;
+  const key = viewKey.value;
+  if (!key) return;
+  sessionChoice.value = next;
+  try {
+    localStorage.setItem(key, next);
+    unsavedChoices.delete(key);
+  } catch { unsavedChoices.set(key, next); }
   if (isMobile) readingRefresh.value++;
 }
 const reader = ref(null);
@@ -41,8 +61,8 @@ async function composeFiles(files, images) {
   if (draftKey(selected.value) === identity) reader.value?.composeFiles(files, images);
 }
 const readingSize = ref(Number.isFinite(savedReading.fontSize) ? Math.max(4, Math.min(24, savedReading.fontSize)) : 16);
-watch([mobileFull, readingSize], () => {
-  try { localStorage.setItem(readingKey, JSON.stringify({ showExecution: mobileFull.value, fontSize: readingSize.value })); } catch {}
+watch(readingSize, fontSize => {
+  try { localStorage.setItem(readingKey, JSON.stringify({ ...savedReading, fontSize })); } catch {}
 });
 
 if (isMobile) sidebarCollapsed.value = true;
