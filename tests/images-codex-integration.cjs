@@ -195,8 +195,23 @@ let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
     await img.decode();const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
     ctx.drawImage(img,0,0);return [...ctx.getImageData(1,1,1,1).data];
   }),[35,169,93,255]);
+  const downloadEvent = desktop.waitForEvent('download');
+  await desktop.getByRole('link', { name: '下载图片' }).click();
+  const download = await downloadEvent;
+  assert.deepEqual(await fs.readFile(await download.path()), Buffer.from(generated, 'base64'));
+  await enlarged.click();
+  assert(await enlarged.isVisible(), 'Saving or touching the photo keeps the preview open');
   await desktop.keyboard.press('Escape');await enlarged.waitFor({state:'detached'});
-  await photo.click();await page.locator('.image-viewer[open] img').waitFor();await page.getByRole('button',{name:'关闭图片 ×'}).last().click();
+  const phoneViewer = page.locator('.image-viewer[open]');
+  for (const corner of ['top-left', 'bottom-right']) {
+    await photo.tap();
+    await phoneViewer.locator('img').tap();
+    const bounds = await phoneViewer.boundingBox();
+    const position = corner === 'top-left' ? {x:2,y:2} : {x:bounds.width-3,y:bounds.height-3};
+    await phoneViewer.tap({position});
+    await phoneViewer.waitFor({state:'detached'});
+  }
+  await photo.tap(); await page.getByRole('button',{name:'关闭图片 ×'}).last().tap();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const reader = desktop.locator('.mobile-reading');
   const input = desktop.getByRole('textbox',{name:'消息输入'});

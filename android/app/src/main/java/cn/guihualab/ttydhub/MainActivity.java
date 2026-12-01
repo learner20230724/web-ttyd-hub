@@ -53,6 +53,9 @@ public class MainActivity extends Activity {
     private AlertDialog loginDialog;
     private boolean pageFailed;
     private boolean activityVisible;
+    private static final int GALLERY_PERMISSION = 30;
+    private GallerySave gallerySave;
+    private String pendingGallery;
     private int pickerRequest = 42;
     private int interruptedPicker = -1;
     private ValueCallback<Uri[]> fileCallback;
@@ -114,6 +117,7 @@ public class MainActivity extends Activity {
         return v;
     }
     private void destroyWeb() {
+        cancelGallery();
         destroyBrowserLink();
         finishFilePicker(null);
         if (loginDialog != null) { loginDialog.dismiss(); loginDialog = null; }
@@ -206,7 +210,7 @@ public class MainActivity extends Activity {
         outer.addView(web,new LinearLayout.LayoutParams(-1,0,1));
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " TTYdHub");
+        settings.setUserAgentString(settings.getUserAgentString() + " TTYdHub TTYdHubGallery/1");
         settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(true);
@@ -243,6 +247,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon) {
                 if (v != web) return;
+                cancelGallery();
                 pageFailed = false; status.setVisibility(View.GONE);
             }
             @Override public void onPageFinished(WebView v,String url) {
@@ -257,6 +262,11 @@ public class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest request) {
                 if (v != web) return true;
                 String url = request.getUrl().toString();
+                if (url.startsWith(GallerySave.SCHEME)) {
+                    if (request.isForMainFrame() && request.hasGesture() && canControl() && GallerySave.ACTION.matcher(url).matches())
+                        requestGallerySave(url);
+                    return true;
+                }
                 if (request.isForMainFrame() && request.hasGesture() && ServerAddress.isApkDownload(url)) {
                     openInBrowser(url); return true;
                 }
@@ -291,6 +301,37 @@ public class MainActivity extends Activity {
             }
         });
         web.loadUrl(address);
+    }
+    private void cancelGallery() {
+        pendingGallery = null;
+        if (gallerySave != null) { gallerySave.cancel(); gallerySave = null; }
+    }
+    private void requestGallerySave(String action) {
+        if (gallerySave != null || pendingGallery != null) { notice("正在保存图片"); return; }
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingGallery = action;
+            requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, GALLERY_PERMISSION);
+        } else startGallerySave(action);
+    }
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != GALLERY_PERMISSION || pendingGallery == null) return;
+        String action = pendingGallery;
+        pendingGallery = null;
+        if (results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && canControl())
+            startGallerySave(action);
+        else notice("未保存图片，需要相册写入权限");
+    }
+    private void startGallerySave(String action) {
+        pendingGallery = action;
+        Uri origin = Uri.parse(web.getUrl()).buildUpon().encodedPath(null).clearQuery().fragment(null).build();
+        gallerySave = new GallerySave(this, web, origin, action, success -> {
+            if (!action.equals(pendingGallery)) return;
+            pendingGallery = null;
+            gallerySave = null;
+            notice(success ? "已保存到相册" : "图片保存失败，请重试");
+        });
     }
     private boolean forwardBrowserLink(Message result) {
         // Receive the new window's destination without loading it in the app.
