@@ -8,6 +8,7 @@ const TerminalView = defineAsyncComponent(() => import("./components/TerminalVie
 import CreateDialog from "./components/CreateDialog.vue";
 import Toast from "./components/Toast.vue";
 import { useSessionStore } from "./stores/sessions";
+import ttydIcon from "./assets/ttyd-hub-icon.png";
 
 const store = useSessionStore();
 const sidebarCollapsed = ref(window.innerWidth <= 768);
@@ -115,15 +116,7 @@ function handleMobileOverlayClick() {
             <line x1="3" y1="18" x2="21" y2="18"></line>
           </svg>
         </button>
-        <div class="logo-wrapper">
-          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" class="brand-logo">
-            <rect x="2" y="3" width="20" height="14" rx="2" stroke="currentColor" stroke-width="2"/>
-            <path d="M8 21h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            <path d="M12 17v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            <path d="M6 8l4 4-4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M13 16h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-          </svg>
-        </div>
+        <img :src="ttydIcon" class="brand-logo" width="32" height="32" alt="" />
         <h1 class="toolbar-title"><template v-if="isMobile">TTYD<span class="brand-suffix"> Hub</span></template><template v-else>Web TTYd Hub</template></h1>
         <div v-if="isMobile && (store.unreadCount || store.workingCount)" :class="['activity-counters', { stale: store.countsStale }]">
           <button v-if="store.unreadCount > 0" type="button" class="unread-shortcut"
@@ -203,7 +196,7 @@ function handleMobileOverlayClick() {
   .toolbar { padding:0 8px !important; gap:6px; }
   .toolbar-left { gap:6px !important; min-width:0; }
   .toolbar-title { font-size:14px !important; white-space:nowrap; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-  .logo-wrapper { display:none !important; }
+  .brand-logo { display:none; }
 }
 
 .app-layout {
@@ -257,20 +250,7 @@ function handleMobileOverlayClick() {
 }
 
 .brand-logo {
-  width: 20px;
-  height: 20px;
-  color: var(--accent-cyan);
-}
-
-.logo-wrapper {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  background: linear-gradient(135deg, rgba(0, 255, 213, 0.1), rgba(180, 74, 255, 0.1));
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  flex-shrink: 0;
 }
 
 .toolbar-title {

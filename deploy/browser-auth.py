@@ -27,6 +27,25 @@ MAX_ATTEMPTS = 8
 FORM_LIMIT = 4096
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 SAFE_LOCATION = re.compile(r"^/[^\\\x00-\x20\x7f]*$")
+# Same artwork as frontend/src/assets/ttyd-hub-icon.png. The sign-in page has its own origin policy.
+TTYD_FAVICON = (
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAA/1BMVEUXN0hLeYMAAACH9Nc8ZXFGcX5IdH7Y+vFP"
+    "gosRLUCQ/uMkRFTl/vsOKT1cq6BKd4ExWGVDaXQA//9Gc31/f3+py8g+fX1Kd4JVqqpz0r1Ia3lKd4IeQVBIdX5I"
+    "d4IAf39VVapIdH594slOko1qwbEgP05VVVVKd4dKeIJKd4GC6tDK6uQsUV9HdH5IdX53l5t52sSVtLUAAP8A/wA/"
+    "b38zZplIdH5VhYVXoplkuKrC3d3B490AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQJsaIAAAAQHRSTlP++AD//RJG//7///3////U/P0B/AL/"
+    "BJED/w+1/zJNAgOR/////wMRLHn///t1q////wEBEAXBFf////8AAAAAgJKdUQAAAn9JREFUeNqtl2l3qjAQhjNh"
+    "CwYaAgheEazWutSud1/+//+6iQtFpQcy9v2gHGGezOAkZ15CD/qa6c+x06nv+rlReowjh++lCq7yQkC3irxaUXp7"
+    "CsjoKheMMUi6AfqxvKRp3ACktBIMZMRJD/FHGxhsKJ3WgJhuAOxe0QdGBKxwdgQNGH3LGUTESDxhwonjHSCjM5Zw"
+    "YirJCjrSgFvqApjHa8KTIpA4HQvT/A9VAKzpiGR0w2yCUsR+0iWhmUAVoJVAqd6ByyQyXqUwU4AZi7AADuIHoQXD"
+    "VkAIwJisBKDjiYSSjCHBA2xwiQNwDaC6AIRk4l+Vwd384WaCB4R3A8saLHx8BnNLaXDjYwGTB8uEcAnwbwYmhJYS"
+    "JgsTQtu/YJRDayOZENo70YDwQSv3J3y0F94JIXIz1YQ/E+RurAkL7Hb2f1t72T4OECbXAUJ2KOEVV8Ix3ppHPgZQ"
+    "r/+F+JgMGvGoRuof3w4wiG8FXMSH99w/Sl2Hnaeydbb+y9Yb1tp6b7z7VD5Z/yU4kRcMe5zKjfXvt4F3qkD63afy"
+    "+/vjnncBCLtO5cG8UdObyqBRgRf86zqVLeu12b98GDSKCIK/zZutfWDbZ/0rJa8l5cnN9lP5vP39sP36c+YDV00o"
+    "VwJiccWQlaghS415j1eMeZkeNG0sIGK5GjQdQI+6ElxKMvyoypnIUjKN19gUEpVApg3HE0PNmjZ7VsE7y/OMeY+R"
+    "Mk3K+ilAnDqCSW68vjIL6d61TalTGNo2bdpK7bn2vlH5vxxYEvXMgkeSQTHexR+ca5zSslB2FKTdrUQ9KCptd5vm"
+    "W9HWeR/rrSTyanm0zjVg/4NTVm6nfunUj+ad/gdeQyy1BWAIAQAAAABJRU5ErkJggg=="
+)
 
 
 def digest(value):
@@ -120,7 +139,8 @@ class Handler(BaseHTTPRequestHandler):
         data = body.encode()
         self.send_response(status)
         self.send_header("Cache-Control", "private, no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        image_sources = "; img-src data:" if self.scope == "ttyd" else ""
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" + image_sources)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -158,8 +178,10 @@ class Handler(BaseHTTPRequestHandler):
           <label>账号<input name="username" required maxlength="100" autocomplete="username"></label>
           <label>密码<input name="password" type="password" required maxlength="72" autocomplete="current-password"></label>"""
         notice = f'<p role="alert">{html.escape(message)}</p>' if message else ""
+        favicon = (f'<link rel="icon" type="image/png" href="data:image/png;base64,{TTYD_FAVICON}">'
+                   if self.scope == "ttyd" else "")
         self.respond(status, f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{name} · {label}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{name} · {label}</title>{favicon}
 <style>
 :root{{color:#172423;background:#f1f5f3;font:16px system-ui,sans-serif}}
 body{{min-height:100dvh;display:grid;place-items:center;margin:0;padding:1rem;box-sizing:border-box}}
