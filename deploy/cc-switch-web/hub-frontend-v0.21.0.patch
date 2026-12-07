@@ -68,6 +68,17 @@
      "modelNotFoundHint": "请在 Stream Check 设置中更新测试模型。",
      "quotaExceeded": "{{providerName}} 的额度或速率限制已用尽",
      "quotaExceededHint": "请检查订阅额度或稍后重试。",
+--- a/src/lib/api/providers.ts
++++ b/src/lib/api/providers.ts
+@@ -71,7 +71,7 @@
+   async switch(id: string, appId: AppId): Promise<boolean> {
+     const result = await invoke("switch_provider", { id, app: appId });
+     const success = Boolean(result);
+-    if (isWeb()) {
++    if (isWeb() && appId !== "codex") {
+       try {
+         await invoke("sync_current_providers_live");
+       } catch (error) {
 --- a/src/lib/query/mutations.ts
 +++ b/src/lib/query/mutations.ts
 @@ -244,7 +244,9 @@

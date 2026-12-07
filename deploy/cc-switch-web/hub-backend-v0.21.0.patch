@@ -1,3 +1,15 @@
+--- a/src-tauri/src/services/config.rs
++++ b/src-tauri/src/services/config.rs
+@@ -400,6 +400,9 @@
+         crate::codex_config::write_codex_live_atomic(auth, cfg_text)?;
+         crate::mcp::sync_enabled_to_codex(config)?;
+
++        if ProviderService::hub_manages_codex(&AppType::Codex) {
++            return Ok(());
++        }
+         let cfg_text_after = crate::codex_config::read_and_validate_codex_config_text()?;
+         if let Some(manager) = config.get_manager_mut(&AppType::Codex) {
+             if let Some(target) = manager.providers.get_mut(provider_id) {
 --- a/src-tauri/src/services/provider.rs
 +++ b/src-tauri/src/services/provider.rs
 @@ -748,7 +748,7 @@
@@ -13,7 +25,7 @@
          })
      }
 
-+    fn hub_manages_codex(app: &AppType) -> bool {
++    pub(super) fn hub_manages_codex(app: &AppType) -> bool {
 +        matches!(app, AppType::Codex) && std::env::var_os("CC_SWITCH_HUB_CHECK_SOCKET").is_some()
 +    }
 +
