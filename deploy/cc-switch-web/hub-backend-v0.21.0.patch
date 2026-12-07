@@ -1,0 +1,62 @@
+--- a/src-tauri/src/services/provider.rs
++++ b/src-tauri/src/services/provider.rs
+@@ -748,7 +748,7 @@
+             use crate::services::mcp::McpService;
+             McpService::sync_all_enabled(state)?;
+         }
+-        if action.refresh_snapshot && !proxy_takeover_active {
++        if action.refresh_snapshot && !proxy_takeover_active && !Self::hub_manages_codex(&action.app_type) {
+             Self::refresh_provider_snapshot(state, &action.app_type, &action.provider.id)?;
+         }
+         Ok(())
+@@ -2331,6 +2331,10 @@
+         })
+     }
+
++    fn hub_manages_codex(app: &AppType) -> bool {
++        matches!(app, AppType::Codex) && std::env::var_os("CC_SWITCH_HUB_CHECK_SOCKET").is_some()
++    }
++
+     fn prepare_switch_codex(
+         config: &mut MultiAppConfig,
+         provider_id: &str,
+@@ -2349,7 +2353,11 @@
+                 )
+             })?;
+
+-        Self::backfill_codex_current(config, provider_id)?;
++        // Hub terminals read the saved card. The panel's own CLI mirror is not
++        // a source of edits for the previous card when switching away from it.
++        if !Self::hub_manages_codex(&AppType::Codex) {
++            Self::backfill_codex_current(config, provider_id)?;
++        }
+
+         if let Some(manager) = config.get_manager_mut(&AppType::Codex) {
+             manager.current = provider_id.to_string();
+--- a/src-tauri/src/services/stream_check.rs
++++ b/src-tauri/src/services/stream_check.rs
+@@ -1,3 +1,5 @@
++#[cfg(unix)]
++mod hub;
+ use std::time::Instant;
+
+ use futures::StreamExt;
+@@ -171,6 +173,18 @@
+     ) -> StreamCheckResult {
+         let mut last = None;
+         for attempt in 0..=config.max_retries {
++            #[cfg(unix)]
++            if matches!(app_type, AppType::Codex) {
++                if let Ok(socket) = std::env::var("CC_SWITCH_HUB_CHECK_SOCKET") {
++                    let mut result = hub::check(provider, config, &socket).await;
++                    result.retry_count = attempt;
++                    let transient = matches!(result.http_status, Some(408 | 409 | 429 | 500..=599))
++                        || result.error_category.as_deref() == Some("connectionFailed");
++                    if !transient || attempt == config.max_retries { return result; }
++                    last = Some(result);
++                    continue;
++                }
++            }
+             let mut result = Self::check_once(app_type, provider, config).await;
+             result.retry_count = attempt;
+             if result.success || !should_retry(&result) || attempt == config.max_retries {

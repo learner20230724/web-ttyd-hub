@@ -1,0 +1,83 @@
+--- a/src/components/usage/ModelTestConfigPanel.tsx
++++ b/src/components/usage/ModelTestConfigPanel.tsx
+@@ -103,6 +103,7 @@
+         <h4 className="text-sm font-medium text-muted-foreground">
+           {t("streamCheck.testModels")}
+         </h4>
++        <p className="text-sm text-muted-foreground">{t("streamCheck.hubModelSource")}</p>
+         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+           <div className="space-y-2">
+             <Label htmlFor="claudeModel">{t("streamCheck.claudeModel")}</Label>
+@@ -117,7 +118,7 @@
+           </div>
+
+           <div className="space-y-2">
+-            <Label htmlFor="codexModel">{t("streamCheck.codexModel")}</Label>
++            <Label htmlFor="codexModel">{t("streamCheck.openCodeFallback")}</Label>
+             <Input
+               id="codexModel"
+               value={config.codexModel}
+--- a/src/hooks/useStreamCheck.ts
++++ b/src/hooks/useStreamCheck.ts
+@@ -65,7 +65,7 @@
+               defaultValue: `${providerName} 测试模型 ${result.modelUsed} 不存在或已下架`,
+             }),
+             {
+-              description: t("streamCheck.modelNotFoundHint", {
++              description: t(appId === "codex" ? "streamCheck.hubModelHint" : "streamCheck.modelNotFoundHint", {
+                 defaultValue: "",
+               }),
+               duration: 10000,
+--- a/src/i18n/locales/en.json
++++ b/src/i18n/locales/en.json
+@@ -143,6 +143,7 @@
+     "providerDeleted": "Provider deleted successfully",
+     "switchSuccess": "Switch successful! Please restart {{appName}} terminal to take effect",
+     "switchSuccessTitle": "Provider switched",
++    "switchHubCodex": "Open a new Codex terminal or restart it to apply this selection. Running terminals keep their current configuration.",
+     "switchSuccessWithPath": "Wrote live config to {{path}}. Restart the {{appName}} terminal if needed.",
+     "switchClaudeDesktopRestart": "Wrote the Claude Desktop 3P profile. Fully quit and reopen Claude Desktop if it has not reloaded.",
+     "switchFailedTitle": "Switch failed",
+@@ -1052,6 +1053,9 @@
+     "operational": "{{providerName}} is operational ({{responseTimeMs}}ms)",
+     "degraded": "{{providerName}} responded slowly ({{responseTimeMs}}ms)",
+     "modelNotFound": "Test model {{model}} is unavailable for {{providerName}}",
++    "hubModelHint": "Check the model name on the provider card.",
++    "hubModelSource": "Codex uses the model on the card. The original login uses the Hub default.",
++    "openCodeFallback": "OpenCode fallback test model",
+     "modelNotFoundHint": "Update the test model in Stream Check settings.",
+     "quotaExceeded": "{{providerName}} has exhausted its quota or rate limit",
+     "quotaExceededHint": "Check the subscription quota or retry later.",
+--- a/src/i18n/locales/zh.json
++++ b/src/i18n/locales/zh.json
+@@ -143,6 +143,7 @@
+     "providerDeleted": "供应商删除成功",
+     "switchSuccess": "切换成功！请重启 {{appName}} 终端以生效",
+     "switchSuccessTitle": "切换供应商成功",
++    "switchHubCodex": "新建或重启 Codex 终端后生效。正在运行的终端继续使用原配置。",
+     "switchSuccessWithPath": "已写入 {{path}}。如未生效，请重启 {{appName}} 终端。",
+     "switchClaudeDesktopRestart": "已写入 Claude Desktop 3P profile。如未生效，请完全退出并重新打开 Claude Desktop。",
+     "switchFailedTitle": "切换失败",
+@@ -1052,6 +1053,9 @@
+     "operational": "{{providerName}} 运行正常（{{responseTimeMs}}ms）",
+     "degraded": "{{providerName}} 响应较慢（{{responseTimeMs}}ms）",
+     "modelNotFound": "{{providerName}} 测试模型 {{model}} 不存在或已下架",
++    "hubModelHint": "请在供应商卡片中核对模型名称。",
++    "hubModelSource": "Codex 使用卡片所选模型。原有登录使用 Hub 默认模型。",
++    "openCodeFallback": "OpenCode 备用检测模型",
+     "modelNotFoundHint": "请在 Stream Check 设置中更新测试模型。",
+     "quotaExceeded": "{{providerName}} 的额度或速率限制已用尽",
+     "quotaExceededHint": "请检查订阅额度或稍后重试。",
+--- a/src/lib/query/mutations.ts
++++ b/src/lib/query/mutations.ts
+@@ -244,7 +244,9 @@
+
+       let description: string | undefined;
+       try {
+-        if (appId === "claude-desktop") {
++        if (appId === "codex") {
++          description = t("notifications.switchHubCodex");
++        } else if (appId === "claude-desktop") {
+           description = t("notifications.switchClaudeDesktopRestart", {
+             defaultValue:
+               "已写入 Claude Desktop 3P profile。如未生效，请完全退出并重新打开 Claude Desktop。",

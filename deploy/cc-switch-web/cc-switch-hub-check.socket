@@ -1,0 +1,13 @@
+[Unit]
+Description=CC Switch original Hub login check
+
+[Socket]
+ListenStream=/run/cc-switch-hub-check.sock
+SocketMode=0660
+SocketGroup=ccswitch
+Accept=yes
+MaxConnections=3
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

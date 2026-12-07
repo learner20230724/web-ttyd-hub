@@ -19,7 +19,15 @@
 
 CC Switch Web v0.21.0 的 Codex 表单支持直接编辑 API 端点。从供应商获取模型后，可按返回的列表选择，也可手动填写模型名。模型列表请求从面板所在服务器发出，供应商须提供兼容的模型列表接口。
 
-在 CC Switch Web 部署主机执行 `bash deploy/cc-switch-web/publish-frontend.sh`，对原版 v0.21.0 源码应用表单补丁并构建、发布页面。脚本默认读取 `/data-main/apps/cc-switch-web/cc-switch-web-0.21.0`，发布目录为 `/data-main/apps/cc-switch-web/frontend`。现有认证路由将 `/cc-switch/frontend/` 映射到该目录，`/cc-switch/api/` 继续代理到本机服务。升级上游版本时先在新源码上复核补丁及接口，再重新发布。
+面板的单卡和批量检测共用同一条检测路径。自定义卡使用所选模型和 Responses 接口，收到完整文本回复后记录成功。检查原有登录时，面板通过本机 Unix 套接字启动 Hub 账号的临时只读 Codex 请求。终端的登录信息由 Codex 自行管理，面板只收到结果。检查任意卡都不会切换当前供应商。启用供应商后，新建或重启 Codex 终端生效。
+
+部署主机使用 Rust/Cargo、Python 3.11+ 和 Node.js。在 v0.21.0 源码目录与原版服务已安装的情况下，执行下列命令发布后端补丁、套接字服务和前端。使用带版本号的 Cargo 和 Rust 编译器时，通过环境变量 `CARGO` 和 `RUSTC` 指定路径。
+
+```bash
+bash deploy/cc-switch-web/publish-check.sh
+```
+
+本机源码位于 `/data-main/apps/cc-switch-web/cc-switch-web-0.21.0`。发布保留原版服务程序，补丁版通过 systemd 的 `hub-check.conf` 启用，复用原数据库和认证。仅更新前端时运行 `bash deploy/cc-switch-web/publish-frontend.sh`，仍由原认证路由提供面板页面和接口。升级上游版本时先复核补丁和接口。
 
 ## Caddy HTTPS 与认证
 
