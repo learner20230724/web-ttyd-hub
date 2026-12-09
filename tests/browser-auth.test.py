@@ -57,16 +57,18 @@ class BrowserAuthTest(unittest.TestCase):
             now = 1000000
             bcrypt_hash = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
             profiles = {}
-            for scope in ("home", "cc"):
+            for scope in ("home", "cc", "fleet"):
                 entry = f"/{scope}/_access"
                 profiles[scope] = {
                     "entry": entry, "home": f"/{scope}/", "name": scope,
                     "origins": ["https://example.test"],
                     "routes": [f"/{scope}", "/download" if scope == "home" else f"/{scope}"],
-                    "cookie": f"login-{scope}", "cookie_paths": ["/home", "/download"] if scope == "home" else ["/cc"],
+                    "cookie": f"login-{scope}", "cookie_paths": ["/home", "/download"] if scope == "home" else [f"/{scope}"],
                     "username": USERNAME, "password_hash": bcrypt_hash,
                     "relay_basic": scope == "home",
                 }
+            profiles["fleet"]["password_only"] = True
+            del profiles["fleet"]["username"]
             gateway = auth.BrowserAuth(("127.0.0.1", 0), profiles, temp / "sessions.db", Fernet.generate_key(), lambda: now)
             self.addCleanup(gateway.server_close)
             threading.Thread(target=gateway.serve_forever, daemon=True).start()
@@ -95,10 +97,17 @@ class BrowserAuthTest(unittest.TestCase):
                 http://127.0.0.1:{proxy_port} {{
                     import browser_login home /home/_access
                     import browser_login cc /cc/_access
+                    import browser_login fleet /fleet/_access
                     handle /home/* {{
                         route {{
                             import browser_authorize home
                             uri strip_prefix /home
+                            {fixture_proxy}
+                        }}
+                    }}
+                    handle /fleet/* {{
+                        route {{
+                            import browser_authorize fleet
                             {fixture_proxy}
                         }}
                     }}
@@ -212,6 +221,21 @@ class BrowserAuthTest(unittest.TestCase):
         self.assertTrue(existing[1]["Set-Cookie"].startswith(cookie + ";"))
         self.assertIn("Max-Age=2592000", existing[1]["Set-Cookie"])
         self.assertFalse(json.loads(self.request(port, "GET", "/cc/", cookie=cookie)[2])["authorized"])
+
+        status, headers, html = self.request(port, "GET", "/fleet/_access/login")
+        self.assertEqual(status, 200)
+        self.assertNotIn(b'name="username"', html)
+        self.assertIn(b'name="password"', html)
+        self.assertEqual(self.request(port, "GET", "/fleet/", cookie=cookie)[0], 401)
+        wrong = self.request(port, "POST", "/fleet/_access/login", form={"password": "incorrect"})
+        self.assertEqual(wrong[0], 401)
+        self.assertNotIn(b'name="username"', wrong[2])
+        self.assertIn("密码不正确。".encode(), wrong[2])
+        result = self.request(port, "POST", "/fleet/_access/login", form={"password": PASSWORD})
+        fleet_cookie = self.one_cookie(result)
+        self.assertEqual(result[1]["Location"], "/fleet/")
+        self.assertEqual(self.request(port, "GET", "/fleet/", cookie=fleet_cookie)[0], 200)
+        self.assertEqual(self.request(port, "GET", "/cc/", cookie=fleet_cookie)[0], 401)
 
 
 if __name__ == "__main__":

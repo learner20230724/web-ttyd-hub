@@ -174,9 +174,11 @@ class Handler(BaseHTTPRequestHandler):
         target = html.escape(next_path, quote=True)
         action = "logout" if logout else "login"
         label = "退出登录" if logout else "登录"
-        fields = "" if logout else """
-          <label>账号<input name="username" required maxlength="100" autocomplete="username"></label>
-          <label>密码<input name="password" type="password" required maxlength="72" autocomplete="current-password"></label>"""
+        fields = ""
+        if not logout:
+            fields = '<label>密码<input name="password" type="password" required maxlength="72" autocomplete="current-password"></label>'
+            if not self.profile.get("password_only"):
+                fields = '<label>账号<input name="username" required maxlength="100" autocomplete="username"></label>' + fields
         notice = f'<p role="alert">{html.escape(message)}</p>' if message else ""
         favicon = (f'<link rel="icon" type="image/png" href="data:image/png;base64,{TTYD_FAVICON}">'
                    if self.scope == "ttyd" else "")
@@ -238,10 +240,11 @@ button{{width:100%;background:#184b3f;color:white;border:0;border-radius:.45rem;
 
     def login(self, form, next_path):
         client = self.headers.get("X-Login-Client", "")[:64]
+        password_only = self.profile.get("password_only", False)
         username = form.get("username", "")
         password = form.get("password", "").encode()
-        if not 0 < len(password) <= 72 or not username or len(username) > 100:
-            self.page(400, next_path, "请输入账号和密码。")
+        if not 0 < len(password) <= 72 or (not password_only and not 0 < len(username) <= 100):
+            self.page(400, next_path, "请输入密码。" if password_only else "请输入账号和密码。")
             return
         if not self.server.store.attempt(self.scope, client, self.now):
             self.page(429, next_path, "尝试次数过多，请稍后再试。")
@@ -251,14 +254,14 @@ button{{width:100%;background:#184b3f;color:white;border:0;border-radius:.45rem;
             return
         try:
             password_ok = bcrypt.checkpw(password, self.profile["password_hash"].encode())
-            username_ok = hmac.compare_digest(username.encode(), self.profile["username"].encode())
+            username_ok = password_only or hmac.compare_digest(username.encode(), self.profile["username"].encode())
         finally:
             self.server.verifiers.release()
         if not (username_ok and password_ok):
-            self.page(401, next_path, "账号或密码不正确。")
+            self.page(401, next_path, "密码不正确。" if password_only else "账号或密码不正确。")
             return
         relay = None
-        if self.profile.get("relay_basic"):
+        if not password_only and self.profile.get("relay_basic"):
             upstream = "Basic " + base64.b64encode(username.encode() + b":" + password).decode()
             relay = self.server.relay.encrypt(upstream.encode()).decode()
         previous = self.current_token()
