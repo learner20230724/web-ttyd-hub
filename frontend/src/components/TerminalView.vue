@@ -85,6 +85,7 @@ watch(nativeKey, async key => {
     fontFamily: 'Menlo, Monaco, Consolas, "Liberation Mono", monospace',
     theme: { background: '#000000', foreground: '#ffffff' },
     scrollOnUserInput: true, smoothScrollDuration: 0, disableStdin: true,
+    macOptionClickForcesSelection: true,
     allowProposedApi: true,
   });
   term.open(element);
@@ -174,8 +175,8 @@ watch(nativeKey, async key => {
     input('input', data);
   });
   term.onBinary(data => input('binary', data));
-  // tmux can suppress the mouse mode request of the fullscreen Codex UI.
-  // It still expects SGR wheel reports. Normal scrollback stays local to xterm.
+  // Older fullscreen Codex versions accept SGR wheel reports even without mouse capture.
+  // Active mouse protocols use xterm's native reports, and normal scrollback stays local.
   let wheelDirection = 0, wheelDistance = 0, wheelSteps = 0, wheelFrame = 0;
   let wheelTime = -Infinity, pointerX = 0, pointerY = 0;
   function resetWheel() {

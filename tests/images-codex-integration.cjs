@@ -11,9 +11,99 @@ const express = require('express');
 const { chromium } = require('playwright');
 const { CodexRpc } = require('../server/services/codex-rpc');
 const filesOnly = process.argv.includes('--files');
+const wheelOnly = process.argv.includes('--wheel');
 const pause = ms => new Promise(r => setTimeout(r, ms));
 async function until(check) { for(let i=0;i<400;i++){const v=await check();if(v)return v;await pause(100);}throw Error('Image integration timed out'); }
 let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
+
+async function checkCodexWheel(page, modelRequests) {
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1440, height: 2800 });
+  await page.waitForFunction(() => {
+    const terminal = document.querySelector('.terminal-host')?.terminal;
+    return terminal?.rows > 145 && !terminal.options.disableStdin;
+  });
+  assert.equal(tm('show-options', '-v', '-t', '=image-test:', 'mouse'), 'on');
+  assert.equal(tm('show-options', '-gv', 'mouse'), 'off');
+  const screen = page.locator('.xterm-screen');
+  const visibleText = () => screen.evaluate(element => {
+    const { terminal } = element.closest('.terminal-host');
+    const buffer = terminal.buffer.active;
+    return Array.from({ length: terminal.rows }, (_, row) => buffer.getLine(buffer.viewportY + row)?.translateToString(true)).join('\n');
+  });
+  await until(async () => {
+    const visible = await visibleText();
+    return visible.includes('SCROLL_CONTEXT_159') && (visible.match(/SCROLL_CONTEXT_\d+/g)?.length || 0) > 100;
+  });
+  const firstLine = async () => Number((await visibleText()).match(/SCROLL_CONTEXT_(\d+)/)?.[1]);
+  const startingRequests = modelRequests();
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('UNSENT_WHEEL_DRAFT');
+  await until(async () => (await visibleText()).includes('UNSENT_WHEEL_DRAFT'));
+  const latest = await firstLine();
+  assert(latest > 0, 'The portrait terminal shows the end of the transcript');
+
+  await screen.hover({ position: { x: 100, y: 100 } });
+  const scrollUntil = async (delta, target) => {
+    for (let batch = 0; batch < 14 && (await firstLine()) !== target; batch++) {
+      for (let step = 0; step < 8; step++) await page.mouse.wheel(0, delta);
+      await pause(150);
+    }
+    assert.equal(await firstLine(), target);
+  };
+  await scrollUntil(-120, 0);
+  assert((await visibleText()).includes('UNSENT_WHEEL_DRAFT'));
+  await scrollUntil(120, latest);
+  await screen.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    for (let step = 0; step < 60; step++) {
+      element.dispatchEvent(new WheelEvent('wheel', {
+        deltaX: 6, deltaY: -2.5, clientX: box.left + 100, clientY: box.top + 100,
+        bubbles: true, cancelable: true,
+      }));
+    }
+  });
+  await until(async () => (await firstLine()) < latest);
+  await scrollUntil(120, latest);
+
+  const selection = await screen.evaluate(element => {
+    const { terminal } = element.closest('.terminal-host');
+    const buffer = terminal.buffer.active;
+    const box = element.getBoundingClientRect();
+    const cellWidth = box.width / terminal.cols;
+    for (let row = 0; row < terminal.rows; row++) {
+      const line = buffer.getLine(buffer.viewportY + row)?.translateToString(true);
+      const match = line?.match(/SCROLL_CONTEXT_\d+/);
+      if (match) return {
+        x: box.left + (match.index + 0.2) * cellWidth,
+        end: box.left + (match.index + match[0].length + 0.2) * cellWidth,
+        y: box.top + (row + 0.5) * box.height / terminal.rows,
+        text: match[0],
+      };
+    }
+    return null;
+  });
+  assert(selection, 'The portrait terminal has visible text to copy');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const modifier = await screen.evaluate(element => {
+    const { terminal } = element.closest('.terminal-host');
+    if (terminal.modes.mouseTrackingMode === 'none') return null;
+    return navigator.platform.startsWith('Mac') ? 'Alt' : 'Shift';
+  });
+  if (modifier) await page.keyboard.down(modifier);
+  await page.mouse.move(selection.x, selection.y);
+  await page.mouse.down();
+  await page.mouse.move(selection.end, selection.y, { steps: 5 });
+  await page.mouse.up();
+  if (modifier) await page.keyboard.up(modifier);
+  await page.keyboard.press(modifier === 'Alt' ? 'Meta+c' : 'Control+c');
+  assert((await page.evaluate(() => navigator.clipboard.readText())).includes(selection.text));
+  assert((await visibleText()).includes('UNSENT_WHEEL_DRAFT'));
+  assert.equal(modelRequests(), startingRequests, 'Scrolling and copying do not submit the draft');
+  await page.keyboard.press('Control+u');
+  await page.setViewportSize(originalViewport);
+}
+
 (async()=>{
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'hub-image-codex-'));
   const home=path.join(root,'codex'), project=path.join(root,'project');
@@ -47,6 +137,7 @@ let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
   Object.assign(process.env,env);delete process.env.TMUX;delete process.env.TMUX_PANE;
   tm=(...args)=>execFileSync('tmux',args,{env,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trimEnd();
   tm('new-session','-d','-s','image-test','-x','120','-y','40','-c',project,'codex','resume',thread.id,'--yolo');
+  tm('set-option', '-g', 'mouse', 'off');
   const SessionManager=require('../server/services/session-manager');
   manager=new SessionManager(19000,19001);
   const session={name:'image-test',displayName:filesOnly ? '文件对话示例' : '图片链路验证',createdAt:new Date().toISOString(),shell:'codex',cwd:project,status:'running'};
@@ -56,6 +147,18 @@ let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
   server=app.listen(0,'127.0.0.1');await once(server,'listening');wss=require('../server/ws')(server,manager);streams=require('../server/services/terminal-stream').setupTerminalStreams(server,manager);
   const base=`http://127.0.0.1:${server.address().port}`;
   browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+  if (wheelOnly) {
+    const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    if (process.argv.includes('--mac')) {
+      await desktop.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }));
+    }
+    await desktop.goto(base);
+    await desktop.locator('.session-card').click();
+    await desktop.getByRole('button', { name: '全文', exact: true }).click();
+    await checkCodexWheel(desktop, () => requests);
+    console.log('PASS: portrait fullscreen Codex wheel, first and latest rows, drag-to-copy, unsent draft, session-local mouse mode');
+    return;
+  }
   const page=await browser.newPage({viewport:{width:412,height:915},isMobile:true,hasTouch:true}), errors=[];
   page.on('pageerror',e=>errors.push(e.message));await page.goto(base);await page.locator('.session-card').click();await page.locator('.message').first().waitFor();
   if (filesOnly) {
@@ -290,38 +393,7 @@ let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
   }
   await desktop.keyboard.press('Control+u');
   await desktop.setViewportSize({width:1100,height:760});
-  await desktop.locator('.xterm-helper-textarea').focus();await desktop.keyboard.type('UNSENT_WHEEL_DRAFT');
-  await until(async () => (await screenText()).includes('UNSENT_WHEEL_DRAFT'));
-  const firstVisibleRow = async () => Number((await screenText()).match(/SCROLL_CONTEXT_(\d+)/)?.[1]);
-  const bottomRow = await firstVisibleRow();
-  const smallDiagonal = deltaY => desktop.locator('.xterm-screen').evaluate((el, deltaY) => {
-    const box = el.getBoundingClientRect();
-    el.dispatchEvent(new WheelEvent('wheel', { deltaX:6, deltaY, clientX:box.left+40, clientY:box.top+40, bubbles:true, cancelable:true }));
-  }, deltaY);
-  await smallDiagonal(-4);
-  await until(async () => (await firstVisibleRow()) < bottomRow);
-  await smallDiagonal(4);
-  await until(async () => (await firstVisibleRow()) === bottomRow);
-  const beforeWheel=await screenText();
-  await desktop.locator('.xterm-screen').hover();await desktop.mouse.wheel(0,-720);await pause(600);
-  const afterWheel=await screenText();
-  assert.notEqual(afterWheel,beforeWheel,'Fullscreen Codex must scroll its actual transcript when tmux mouse is off');
-  assert((await firstVisibleRow()) < bottomRow,'Wheel exposes earlier conversation');
-  assert(afterWheel.includes('UNSENT_WHEEL_DRAFT'),'Wheel preserves the unsent prompt');
-  // Small fractional deltas, typical of a Mac trackpad, accumulate into wheel reports.
-  await desktop.locator('.xterm-screen').evaluate(el=>{const r=el.getBoundingClientRect();for(let i=0;i<80;i++)el.dispatchEvent(new WheelEvent('wheel',{deltaY:-2.5,clientX:r.left+r.width/2,clientY:r.top+r.height/2,bubbles:true,cancelable:true}));});
-  await pause(500);assert.notEqual(await screenText(),afterWheel,'Trackpad-sized deltas scroll too');
-  for (let attempt=0; attempt<8 && (await firstVisibleRow())!==0; attempt++) {
-    await desktop.mouse.wheel(0,-2400);
-    await pause(120);
-  }
-  assert.equal(await firstVisibleRow(),0,'The first of 160 context lines is reachable from the most recent screen');
-  for (let attempt=0; attempt<8 && (await firstVisibleRow())!==bottomRow; attempt++) {
-    await desktop.mouse.wheel(0,2400);
-    await pause(120);
-  }
-  assert.equal(await firstVisibleRow(),bottomRow);
-  await desktop.keyboard.press('Control+u');
+  await checkCodexWheel(desktop, () => requests);
   await desktop.context().grantPermissions(['clipboard-read','clipboard-write']);
   await desktop.evaluate(async bytes=>navigator.clipboard.write([new ClipboardItem({'image/png':new Blob([new Uint8Array(bytes)],{type:'image/png'})})]),[...png]);
   const attached = desktop.waitForResponse(r=>r.url().endsWith('/image-test/input') && r.request().method()==='POST');

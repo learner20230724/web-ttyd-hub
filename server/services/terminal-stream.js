@@ -106,7 +106,8 @@ class TerminalStream {
   async start() {
     await this.manager.ensurePane(this.name);
     if (this.closed) return;
-    if ((this.manager.getSession(this.name).createdAt || '') !== this.generation) throw new Error('Session was replaced');
+    const session = this.manager.getSession(this.name);
+    if ((session.createdAt || '') !== this.generation) throw new Error('Session was replaced');
     // A control client observes the inner PTY. It does not put the browser in
     // tmux's alternate screen and never enters the shared pane's copy mode.
     const env = { ...process.env, TERM: 'xterm-256color', PATH: `/usr/local/bin:/opt/homebrew/bin:${process.env.PATH || ''}` };
@@ -120,8 +121,12 @@ class TerminalStream {
     this.proc.stdout.on('data', chunk => this.read(chunk));
     // A PTY has one grid shared by every attached viewer. Let tmux notify the
     // application of the narrowest client so it redraws at a readable width.
-    await this.command([`refresh-client -C ${this.size.cols},${this.size.rows}`,
-      `set-option -w -t =${this.name}: window-size smallest`]);
+    const target = `=${this.name}:`;
+    const commands = [`refresh-client -C ${this.size.cols},${this.size.rows}`,
+      `set-option -w -t ${target} window-size smallest`];
+    // Current Codex versions ignore fullscreen wheel reports while tmux mouse is off.
+    if (session.shell === 'codex' || session.activity?.detected) commands.push(`set-option -t ${target} mouse on`);
+    await this.command(commands);
     await this.snapshot();
   }
 
