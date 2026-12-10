@@ -10,10 +10,10 @@ const props = defineProps({ session: { type: Object, required: true }, archival:
 const emit = defineEmits(['read'])
 // The parent keys this component by thread. Disk state and responses belong to that mount alone.
 const key = transcriptKey(props.session)
-const pane = ref(null), head = shallowRef(null), pages = shallowRef([])
+const pane = ref(null), head = shallowRef(null), pages = shallowRef([]), backfill = shallowRef(null)
 const notice = ref(''), verified = ref(false), cacheFailed = ref(false)
 const follow = ref(true), section = ref(null)
-let stopped = false, revision = 0, reading, backfill, controller, olderController, retryTimer
+let stopped = false, revision = 0, reading, controller, olderController, retryTimer
 let storageQueue = Promise.resolve()
 const saved = props.positions?.get(key)
 const groups = computed(() => transcriptGroups(pages.value))
@@ -133,12 +133,14 @@ function failed(error) {
   notice.value = pages.value.length ? '暂时无法更新，已加载的文字可以继续翻阅。' : error.message
 }
 function syncOlder(token) {
-  if (backfill || !head.value?.before || !props.online || pageHidden()) return
+  if (backfill.value || !head.value?.before || !props.online || pageHidden()) return
   const abort = olderController = new AbortController()
-  const job = backfill = (async () => {
+  const job = backfill.value = (async () => {
     while (!stopped && token === revision && props.online && !pageHidden() && head.value?.before) {
       const previous = head.value.before
       const page = await fetchPage('before', token, abort)
+      // Finish storing this range before fetching another or marking history complete.
+      await storageQueue
       if (!page || head.value.before === previous) break
     }
   })().catch(error => {
@@ -146,7 +148,7 @@ function syncOlder(token) {
       if (error.status === 409) void refresh(true, true)
       else { failed(error); scheduleRetry() }
     }
-  }).finally(() => { if (backfill === job) backfill = null })
+  }).finally(() => { if (backfill.value === job) backfill.value = null })
 }
 function scheduleRetry() {
   if (props.archival && !stopped) { clearTimeout(retryTimer); retryTimer = setTimeout(() => refresh(), 5000) }
@@ -156,7 +158,7 @@ async function refresh(fresh = false, reset = false) {
   if (stopped || !props.online || pageHidden()) return
   if (reading && !fresh) return reading
   controller?.abort()
-  if (reset) { revision++; olderController?.abort(); backfill = null; verified.value = false }
+  if (reset) { revision++; olderController?.abort(); backfill.value = null; verified.value = false }
   const token = revision, abort = controller = new AbortController()
   const job = reading = (async () => {
     let page
@@ -209,7 +211,7 @@ defineExpose({ refresh, bottom, hasRead, head })
   </div>
   <div class="mobile-reading transcript" ref="pane" data-view="full" role="region" aria-label="会话全文" tabindex="0"
     :data-content-revision="head?.contentRevision" :data-content-completed="head?.completed" @scroll.passive="scrolled">
-    <p v-if="head?.before" class="hint" role="status">正在载入更早的记录…</p>
+    <p v-if="head?.before || backfill" class="hint" role="status">{{ online ? '正在载入更早的记录…' : '联网后继续载入更早的记录。' }}</p>
     <p v-if="openingGroup" class="hint" role="status">正在打开本地文字…</p>
     <pre v-for="page in visible" :key="page.start" :data-start="page.start" class="mobile-output">{{ page.text }}</pre>
     <p v-if="!pages.length && !notice" class="hint" role="status">{{ head && !head.before ? '还没有文字记录。' : online ? '正在读取全文…' : '此会话暂无本地全文，联网后自动加载。' }}</p>

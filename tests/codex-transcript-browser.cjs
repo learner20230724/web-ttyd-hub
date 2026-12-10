@@ -147,13 +147,14 @@ const { chromium } = require('playwright');
     await longPage.getByRole('button', { name: '打开会话：阅读示例' }).click();
     await longPage.getByRole('button', { name: '全文', exact: true }).click();
     await longPage.waitForFunction(() => document.querySelector('.sections') && !document.querySelector('.transcript .hint'));
-    await longPage.waitForFunction(() => new Promise(resolve => {
+    const savedHead = await longPage.evaluate(key => new Promise(resolve => {
       const open = indexedDB.open('ttyd-hub-transcripts-v1');
       open.onsuccess = () => {
-        const db = open.result, rows = db.transaction('heads').objectStore('heads').getAll();
-        rows.onsuccess = () => { resolve(rows.result.some(h => h.after && !h.before)); db.close(); };
+        const db = open.result, row = db.transaction('heads').objectStore('heads').get(key);
+        row.onsuccess = () => { resolve(row.result); db.close(); };
       };
-    }));
+    }), JSON.stringify(['thread', project, otherId]));
+    assert(savedHead?.after && savedHead.before === null, 'The complete history must be on disk when loading finishes');
     // On a busy device the disk can take longer to open than a network round trip.
     await longPage.addInitScript(() => {
       const open = indexedDB.open.bind(indexedDB);
@@ -177,7 +178,7 @@ const { chromium } = require('playwright');
     await longPage.getByText(/很长记录的最后一行/).first().waitFor();
     await longPage.context().setOffline(true);
     const prev = longPage.getByRole('button', { name: '上一段' });
-    assert(reopened.every(query => query.has('after')), 'A cached reload must not download the tail again');
+    assert(reopened.every(query => query.has('after')), 'A complete cached reload only checks for new records');
     while (await prev.isEnabled()) await prev.click();
     await longPage.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('很长记录的第一行'));
     const next = longPage.getByRole('button', { name: '下一段' });

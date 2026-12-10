@@ -33,8 +33,26 @@ export function transcriptKey(session) {
   const id = session.codexThreadId || session.resumeThreadId || session.id
   return JSON.stringify(id ? ['thread', session.cwd || '', id] : ['session', session.name, session.createdAt])
 }
+async function openSavedDatabase() {
+  if (typeof indexedDB === 'undefined') return null
+  let knownDatabase = false, timer
+  const lookup = (async () => {
+    try {
+      const databases = await indexedDB.databases?.()
+      if (databases) {
+        knownDatabase = databases.some(db => db.name === databaseName)
+        if (!knownDatabase) return null
+      }
+    } catch { /* Some browsers allow reading a database but not listing databases. */ }
+    return open()
+  })()
+  // Wait for known local history. An unavailable catalog or an unresponsive
+  // first open must still let a new reader get the current text promptly.
+  const fallback = new Promise(resolve => { timer = setTimeout(() => resolve(knownDatabase ? lookup : null), 350) })
+  return Promise.race([lookup, fallback]).finally(() => clearTimeout(timer))
+}
 export async function loadTranscript(key, section) {
-  const db = await open()
+  const db = await openSavedDatabase()
   if (!db) return null
   return new Promise(resolve => {
     const tx = db.transaction(['heads', 'sizes', 'pages'])
