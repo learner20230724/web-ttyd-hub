@@ -154,10 +154,30 @@ const { chromium } = require('playwright');
         rows.onsuccess = () => { resolve(rows.result.some(h => h.after && !h.before)); db.close(); };
       };
     }));
+    // On a busy device the disk can take longer to open than a network round trip.
+    await longPage.addInitScript(() => {
+      const open = indexedDB.open.bind(indexedDB);
+      indexedDB.open = (name, ...args) => {
+        const request = open(name, ...args);
+        if (name === 'ttyd-hub-transcripts-v1') {
+          const success = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'onsuccess');
+          Object.defineProperty(request, 'onsuccess', {
+            set(callback) { success.set.call(request, event => setTimeout(() => callback.call(request, event), 700)); },
+          });
+        }
+        return request;
+      };
+    });
+    const reopened = [];
+    longPage.on('request', req => {
+      const query = new URL(req.url()).searchParams;
+      if (query.get('view') === 'full') reopened.push(query);
+    });
     await longPage.reload();
     await longPage.getByText(/很长记录的最后一行/).first().waitFor();
     await longPage.context().setOffline(true);
     const prev = longPage.getByRole('button', { name: '上一段' });
+    assert(reopened.every(query => query.has('after')), 'A cached reload must not download the tail again');
     while (await prev.isEnabled()) await prev.click();
     await longPage.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('很长记录的第一行'));
     const next = longPage.getByRole('button', { name: '下一段' });
@@ -166,6 +186,17 @@ const { chromium } = require('playwright');
     await longPage.close();
     console.log('PASS 202800-line local sections, first and last available offline after a new document load');
     s.codexThreadId = id;
+    const blocked = await browser.newPage({ viewport: { width: 1150, height: 900 } });
+    await blocked.addInitScript(() => {
+      const open = indexedDB.open.bind(indexedDB);
+      indexedDB.open = (name, ...args) => name === 'ttyd-hub-transcripts-v1' ? new EventTarget() : open(name, ...args);
+    });
+    await blocked.goto(url);
+    await blocked.getByRole('button', { name: '打开会话：阅读示例' }).click();
+    await blocked.getByRole('button', { name: '全文', exact: true }).click();
+    await blocked.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('从头核对执行记录'), null, { timeout: 8000 });
+    await blocked.close();
+    console.log('PASS online reading when the transcript database does not open');
     // The production archive sweep uses its normal expiry check with a controlled clock.
     s.status = 'stopped';
     const tm = (...args) => execFileSync('tmux', args, { stdio: 'ignore' });

@@ -14,7 +14,7 @@ const pane = ref(null), head = shallowRef(null), pages = shallowRef([])
 const notice = ref(''), verified = ref(false), cacheFailed = ref(false)
 const follow = ref(true), section = ref(null)
 let stopped = false, revision = 0, reading, backfill, controller, olderController, retryTimer
-let restore, storageQueue = Promise.resolve()
+let storageQueue = Promise.resolve()
 const saved = props.positions?.get(key)
 const groups = computed(() => transcriptGroups(pages.value))
 const openingGroup = ref(false)
@@ -175,17 +175,16 @@ async function refresh(fresh = false, reset = false) {
   }).finally(() => { if (reading === job) reading = null })
   return job
 }
+// Establish the saved reading position and both cursors before choosing a network
+// range. The database open already has a deadline for unavailable storage.
+const restore = loadTranscript(key, saved?.section).then(async cached => {
+  if (stopped || !cached) return
+  pages.value = cached.pages; head.value = cached.head
+  section.value = saved?.section ?? null; follow.value = saved?.follow ?? true
+  await nextTick()
+  if (pane.value) pane.value.scrollTop = follow.value ? pane.value.scrollHeight : saved.top
+}).catch(() => {})
 onMounted(() => {
-  // A blocked database must not gate a live transcript indefinitely.
-  let timer
-  const fromDisk = loadTranscript(key, saved?.section).then(async cached => {
-      if (stopped || !cached || head.value) return
-      pages.value = cached.pages; head.value = cached.head
-      section.value = saved?.section ?? null; follow.value = saved?.follow ?? true
-      await nextTick()
-      if (pane.value) pane.value.scrollTop = follow.value ? pane.value.scrollHeight : saved.top
-    }).catch(() => {})
-  restore = Promise.race([fromDisk, new Promise(resolve => { timer = setTimeout(resolve, 350) })]).finally(() => clearTimeout(timer))
   if (props.archival) void refresh()
 })
 watch(() => props.online, online => {
