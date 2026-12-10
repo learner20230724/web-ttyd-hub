@@ -239,7 +239,7 @@ class CodexActivity {
       const stat = await fs.stat(filename);
       const identity = `${stat.dev}:${stat.ino}`;
       if (!state || state.generation !== (session.createdAt || '') || state.path !== filename || state.identity !== identity || stat.size < state.offset) {
-        state = { generation: session.createdAt || '', path: filename, identity, offset: 0, busy: false, phase: 'idle', completed: null, messages: [], sequence: 0 };
+        state = { generation: session.createdAt || '', threadId: threadId || null, path: filename, identity, offset: 0, busy: false, phase: 'idle', completed: null, messages: [], sequence: 0 };
         this.states.set(session.name, state);
       }
       state.projectImages = event => this.images.project(session, event);

@@ -53,7 +53,7 @@ const createdAt = '2026-10-20T00:00:00Z';
       const verifyView = async label => {
         await page.locator('.reading-views button[aria-pressed="true"]').filter({ hasText: label }).waitFor();
         const panel = label === '回答' ? '.mobile-reading[data-view="answer"]'
-          : mobile ? '.mobile-reading[data-view="full"]' : '.terminal-host';
+          : '.mobile-reading[data-view="full"]';
         await page.locator(panel).waitFor();
       };
       const openSession = async name => {

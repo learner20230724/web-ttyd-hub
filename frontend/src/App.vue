@@ -13,6 +13,8 @@ import ttydIcon from "./assets/ttyd-hub-icon.png";
 const store = useSessionStore();
 const sidebarCollapsed = ref(window.innerWidth <= 768);
 const showCreateDialog = ref(false);
+const historyOnly = ref(false);
+function openDialog(history = false) { historyOnly.value = history; showCreateDialog.value = true; }
 const toastRef = ref(null);
 const readingKey = 'web-ttyd-hub.mobile-reading.v1';
 let savedReading = {};
@@ -20,7 +22,7 @@ try { savedReading = JSON.parse(localStorage.getItem(readingKey)) || {}; } catch
 const navigationOpen = ref(false);
 const isMobile = window.matchMedia('(pointer: coarse)').matches;
 const selected = computed(() => store.sessions.find(s => s.name === store.current));
-const codexSelected = computed(() => selected.value?.shell === 'codex' || selected.value?.activity?.detected);
+const codexSelected = computed(() => selected.value?.shell === 'codex' || selected.value?.activity?.detected || Boolean(selected.value?.codexThreadId));
 const viewPrefix = scopedStorageKey('web-ttyd-hub.session-view.v1');
 const viewKey = computed(() => {
   const session = selected.value;
@@ -36,17 +38,21 @@ watch(viewKey, key => {
 }, { immediate: true, flush: 'sync' });
 const readingPositions = new Map();
 const readingRefresh = ref(0);
+const liveTerminal = ref(false);
+watch([viewKey, () => selected.value?.status, () => selected.value?.codexThreadId], () => { liveTerminal.value = false; }, { flush: 'sync' });
 const view = computed(() => {
+  if (liveTerminal.value) return 'terminal';
   if (!isMobile && !codexSelected.value) return 'full';
   const choice = sessionChoice.value;
   if (choice === 'full' || choice === 'answer') return choice;
   return isMobile && savedReading.showExecution === true ? 'full' : 'answer';
 });
-// A running desktop session owns a VT grid. Only stopped sessions need the read-only history fallback.
-const useReader = computed(() => isMobile || view.value === 'answer' || (selected.value && selected.value.status !== 'running'));
+const useReader = computed(() => isMobile || (view.value !== 'terminal' && (codexSelected.value || selected.value?.status === 'stopped')));
 function selectView(next) {
   const key = viewKey.value;
   if (!key) return;
+  liveTerminal.value = next === 'terminal';
+  if (liveTerminal.value) { if (isMobile) navigationOpen.value = true; return; }
   sessionChoice.value = next;
   try {
     localStorage.setItem(key, next);
@@ -141,10 +147,12 @@ function handleMobileOverlayClick() {
             :aria-pressed="view === 'answer'" :aria-label="isMobile ? '隐藏执行过程' : '回答'" title="回答"
             @click="selectView('answer')">回答</button>
           <button type="button" class="reading-control" :class="{ selected: view === 'full' }"
-            :aria-pressed="view === 'full'" :aria-label="isMobile ? '显示执行过程' : '全文'" :title="isMobile ? '全文' : '全文 · 交互终端'"
+            :aria-pressed="view === 'full'" :aria-label="isMobile ? '显示执行过程' : '全文'" title="阅读保存的会话文字"
             @click="selectView('full')">全文</button>
         </div>
-        <template v-if="isMobile || view === 'answer'">
+        <button v-if="!isMobile && codexSelected && selected?.status === 'running'" type="button" class="reading-control terminal-choice"
+          :class="{ selected: liveTerminal }" aria-label="实时终端" :aria-current="liveTerminal ? 'true' : undefined" title="打开实时终端" @click="selectView('terminal')">实时终端</button>
+        <template v-if="useReader">
           <button type="button" class="reading-control" aria-label="缩小字体" :disabled="readingSize <= 4" @click="readingSize = Math.max(4, readingSize - 1)">A−</button>
           <button type="button" class="reading-control" aria-label="放大字体" :disabled="readingSize >= 24" @click="readingSize = Math.min(24, readingSize + 1)">A+</button>
         </template>
@@ -161,16 +169,17 @@ function handleMobileOverlayClick() {
 
       <Sidebar
         :collapsed="sidebarCollapsed"
-        @create="showCreateDialog = true"
+        @create="openDialog()"
+        @history="openDialog(true)"
         @select="closeOverlayAfterSelection"
       />
 
-      <MobileTerminal v-if="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="view === 'full'" :refresh-trigger="readingRefresh" :font-size="readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!isMobile || sidebarCollapsed"
-        @show-execution="selectView('full'); navigationOpen ||= $event" />
-      <TerminalView v-else @compose-files="composeFiles" @create="showCreateDialog = true" />
+      <MobileTerminal v-if="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="view !== 'answer'" :live-screen="liveTerminal" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!showCreateDialog && (!isMobile || sidebarCollapsed)"
+        @show-execution="selectView('full'); navigationOpen ||= $event" @show-terminal="selectView('terminal')" />
+      <TerminalView v-else-if="!showCreateDialog" @compose-files="composeFiles" @create="openDialog()" />
     </div>
 
-    <CreateDialog v-if="showCreateDialog" @close="showCreateDialog = false" />
+    <CreateDialog v-if="showCreateDialog" :history-only="historyOnly" @close="showCreateDialog = false" />
     <Toast ref="toastRef" />
   </div>
 </template>

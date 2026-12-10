@@ -17,6 +17,7 @@ app.get('/api/sessions/shells', (_req, res) => res.json({ platform: 'linux', she
 app.get('/api/sessions/:name/mobile', (req, res) => contentResponse(req, res, req.query.view === 'full'
   ? { text: terminalText, activity: session.activity }
   : { messages: state.messages, inputReceipts: state.inputReceipts || [], activity: session.activity }));
+app.get('/api/sessions/:name/history', (req, res) => contentResponse(req, res, { text: terminalText }));
 app.post('/api/sessions/:name/input', async (req, res) => {
   const receivedAfter = new Date().toISOString();
   writes.push(req.body);

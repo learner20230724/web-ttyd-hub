@@ -82,18 +82,20 @@ test(platform + ': ' + 'answer requests use one published dialogue/completion/re
   assert.notEqual(after.contentRevision, first.contentRevision);
 });
 
-test(platform + ': ' + 'full captures keep the published completion and content revision from before asynchronous capture', async t => {
+test(platform + ': saved full text only acknowledges the revision published at the start of a read', async t => {
   const f = await fixture(t);
+  f.manager.history = () => assert.fail('Reading text must never capture the screen');
   const before = await Manager.prototype.mobile.call(f.manager, f.session.name);
-  f.manager.history = async () => {
-    await fs.appendFile(f.filename, reply('Late final answer', 'final_answer'));
-    await f.update();
-    return { text: 'Full output captured during an update' };
-  };
-  const full = await Manager.prototype.mobile.call(f.manager, f.session.name, true);
+  const pending = Manager.prototype.mobile.call(f.manager, f.session.name, true);
+  await fs.appendFile(f.filename, reply('Late final answer', 'final_answer'));
+  await f.update();
+  const full = await pending;
   assert.equal(full.completed, before.completed);
   assert.equal(full.contentRevision, before.contentRevision);
   assert.notEqual(f.session.activity.contentRevision, full.contentRevision);
+  const tail = await Manager.prototype.mobile.call(f.manager, f.session.name, true, { after: full.after });
+  assert.match(full.text + tail.text, /Late final answer/);
+  assert.equal(tail.contentRevision, f.session.activity.contentRevision);
 });
 
 test(platform + ': ' + 'accepted question receipts change the revision even when phase and messages are unchanged', async t => {

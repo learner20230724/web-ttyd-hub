@@ -45,7 +45,7 @@ const path = require('node:path');
        assert(await anchor.evaluate(el=>Math.abs(el.getBoundingClientRect().top-el.parentElement.getBoundingClientRect().top)<160));
      }
      assert.equal(await pane.locator('article.message').count(),625);
-     await p.getByRole('button',{name:'全文',exact:true}).click();
+     await p.getByRole('button',{name:'实时终端',exact:true}).click();
      await p.locator('.terminal-host').waitFor();
      await p.getByRole('button',{name:'回答',exact:true}).click();
      await pane.locator('[data-message-id="row-0"]').waitFor();
@@ -56,8 +56,7 @@ const path = require('node:path');
    assert.equal(await p.getByText('线程 A 的旧回答',{exact:true}).count(),0);assert.equal(await p.locator('.composer textarea').inputValue(),'');
    mode='fallback';await p.getByRole('button',{name:width>=768?'回答':'隐藏执行过程',exact:true}).click();await p.waitForTimeout(200);assert.equal(await p.locator('.mobile-output').count(),0);
    await p.getByRole('button',{name:width>=768?'全文':'显示执行过程',exact:true}).click();
-   if (width >= 768) await p.locator('.terminal-host .xterm-screen').waitFor();
-   else await p.getByText('真实终端输出（合成测试）',{exact:true}).waitFor();
+   await p.getByText('真实终端输出（合成测试）',{exact:true}).waitFor();
    await p.getByRole('button',{name:width>=768?'回答':'隐藏执行过程',exact:true}).click();await p.locator('.answer-placeholder').waitFor();
    if(width<768) await p.getByRole('button',{name:'会话列表',exact:true}).click();
    await p.clock.install();await p.evaluate(()=>{const original=window.fetch.bind(window);window.fetch=(url,opts)=>{if(opts?.method==='PATCH'){window.__patchSignal=Boolean(opts.signal);return new Promise(()=>{})}return original(url,opts)}});

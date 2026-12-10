@@ -133,7 +133,7 @@ export async function fetchContent(session, view, { mobile = true, fresh = false
       finally { clearTimeout(timer) }
     }
     active()
-    const path = view === 'answer' ? 'mobile' : mobile ? 'mobile?view=full' : 'history'
+    const path = view === 'answer' ? 'mobile' : mobile && view !== 'screen' ? 'mobile?view=full' : 'history'
     const timeout = setTimeout(() => controller.abort(), 15000)
     try {
       const url = hubUrl(`/api/sessions/${encodeURIComponent(session.name)}/${path}`)

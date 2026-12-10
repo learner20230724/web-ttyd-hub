@@ -3,6 +3,9 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
 import { hubUrl } from '../utils/base.mjs';
 import { useSessionStore } from "../stores/sessions";
 
+import TranscriptReader from './TranscriptReader.vue';
+const props = defineProps({ historyOnly: Boolean });
+const reading = ref(null);
 const emit = defineEmits(["close"]);
 const store = useSessionStore();
 
@@ -101,7 +104,7 @@ const nameHint = computed(() => {
 });
 
 async function handleSubmit() {
-  if (!canSubmit.value) return;
+  if (!canSubmit.value || props.historyOnly) return;
   if (needsProject.value && !form.value.cwd) { error.value = '请先选择 Codex 项目目录'; return; }
   loading.value = true;
   error.value = "";
@@ -120,14 +123,18 @@ async function handleSubmit() {
 
 <template>
   <div class="modal-overlay" @click.self="emit('close')">
-    <div class="modal-content glass">
+    <div class="modal-content glass" :class="{ 'reading-history': reading }" role="dialog" aria-modal="true" :aria-label="reading?.title || (historyOnly ? '历史全文' : '新建 / 恢复会话')" @keydown.esc="reading ? reading = null : emit('close')">
       <div class="modal-header">
-        <h3>新建 / 恢复会话</h3>
-        <button class="close-btn" @click="emit('close')">✕</button>
+        <h3>{{ reading?.title || (historyOnly ? '历史全文' : '新建 / 恢复会话') }}</h3>
+        <button class="close-btn" aria-label="关闭" @click="emit('close')">✕</button>
       </div>
 
-      <div class="modal-body">
-        <label class="form-group">
+      <template v-if="reading">
+        <TranscriptReader :key="reading.id" :session="reading" archival />
+        <div class="modal-footer"><button type="button" class="btn" @click="reading = null">返回历史列表</button></div>
+      </template>
+      <div v-else class="modal-body">
+        <label v-if="!historyOnly" class="form-group">
           <span class="label-text">Session Name (Optional)</span>
           <input
             v-model="form.name"
@@ -138,10 +145,10 @@ async function handleSubmit() {
           />
         </label>
 
-        <p id="name-help">支持中文、空格，最多 80 个字符 / Chinese names supported</p>
+        <p v-if="!historyOnly" id="name-help">支持中文、空格，最多 80 个字符 / Chinese names supported</p>
         <p v-if="error" role="alert">{{ error }}</p>
 
-        <label class="form-group">
+        <label v-if="!historyOnly" class="form-group">
           <span class="label-text">Terminal Type / 终端类型</span>
           <select v-model="form.command">
             <option value="codex">Codex</option>
@@ -166,14 +173,14 @@ async function handleSubmit() {
           <label class="label-text" for="history-search">历史会话（当前服务器 · 当前项目）</label>
           <input id="history-search" v-model="query" type="search" placeholder="搜索标题或会话 ID" />
           <select v-model="form.resumeThreadId" :disabled="historyLoading" aria-label="选择 Codex 历史会话">
-            <option value="">＋ 新建空白会话</option>
+            <option value="">{{ historyOnly ? '选择要读的会话' : '＋ 新建空白会话' }}</option>
             <option v-for="thread in historyRows" :key="thread.id" :value="thread.id">
               {{ thread.title }} · {{ dateLabel(thread.updatedAt) }}{{ thread.hubSession ? ' · 已在 Hub 中' : '' }}
             </option>
           </select>
           <span v-if="historyLoading" class="label-text" role="status">正在加载历史会话…</span>
           <span v-else-if="historyError" role="alert">{{ historyError }}</span>
-          <span v-else class="label-text">{{ historyRows.length }} / {{ total }} 个会话。{{ !total ? '可以直接新建会话。' : '选择后可预览并继续原对话。' }}</span>
+          <span v-else class="label-text">{{ historyRows.length }} / {{ total }} 个会话。{{ total ? '选择后可阅读保存的文字记录。' : '' }}</span>
           <div class="history-actions">
             <button type="button" class="btn" :disabled="historyLoading" @click="loadHistory()">刷新会话</button>
             <button v-if="nextOffset !== null" type="button" class="btn" :disabled="historyLoading" @click="loadHistory(true)">加载更多</button>
@@ -182,20 +189,21 @@ async function handleSubmit() {
           <span v-if="previewLoading" role="status">正在读取预览…</span>
           <span v-if="previewError" role="alert">{{ previewError }}</span>
           <div v-if="preview" class="history-preview" aria-label="历史对话预览">
-            <p v-if="!preview.messages.length">暂无可预览的对话内容，可恢复会话后查看。</p>
+            <p v-if="!preview.messages.length">暂无可预览的对话内容。</p>
             <article v-for="(message, index) in preview.messages" :key="index">
               <strong>{{ message.role === 'user' ? '你' : 'Codex' }}</strong>
               <p>{{ message.text }}</p>
             </article>
-            <small>仅展示最近部分对话；恢复会话后可继续完整上下文。</small>
+            <small>预览显示最近的对话。</small>
           </div>
         </section>
       </div>
 
-      <div class="modal-footer">
-        <button class="btn" @click="emit('close')">Cancel</button>
+      <div v-if="!reading" class="modal-footer">
+        <button class="btn" @click="emit('close')">关闭</button>
+        <button v-if="selectedThread" type="button" class="btn" @click="reading = selectedThread">只读查看全文</button>
         <button
-          class="btn btn-primary"
+          v-if="!historyOnly" class="btn btn-primary"
           @click="handleSubmit"
           :disabled="!canSubmit"
         >
@@ -234,6 +242,7 @@ async function handleSubmit() {
   animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.modal-content.reading-history { position:relative; max-width:1100px; height:min(90dvh, 1800px); display:flex; flex-direction:column; color:var(--text-primary); }
 .modal-header {
   padding: 16px 20px;
   border-bottom: 1px solid var(--border-color);

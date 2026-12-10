@@ -1,0 +1,72 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { recordText, readTranscript, PAGE_BYTES } = require('../server/services/codex-transcript');
+
+const row = payload => JSON.stringify({ type: 'response_item', payload }) + '\n';
+const message = text => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+test('projects only visible text, including tool calls, output blocks and attachment labels', () => {
+  const record = p => recordText({ type: 'response_item', payload: p });
+  assert.match(record(message('正文')), /正文/);
+  for (const p of [
+    { ...message('hidden'), role: 'system' }, { ...message('hidden'), role: 'developer' },
+    { ...message('hidden'), role: 'assistant', channel: 'analysis' },
+    { ...message('hidden'), channel: 'summary' }, message('<environment_context>private'),
+    message('# AGENTS.md instructions for /workspace'), { type: 'reasoning', summary: ['hidden'] },
+    { type: 'function_call_output', channel: 'analysis', output: 'hidden' },
+  ]) assert.equal(record(p), '');
+  const args = record({ type: 'function_call', name: 'inspect', arguments: '{"cmd":"read sample","image_url":"secret"}' });
+  assert.match(args, /read sample/); assert.doesNotMatch(args, /secret/);
+  const result = record({ type: 'function_call_output', output: [{ type: 'text', text: 'line 1\nline 2' }, { type: 'image', data: 'binary' }] });
+  assert.match(result, /line 1\nline 2/); assert.doesNotMatch(result, /binary/);
+  assert.match(recordText({ type: 'event_msg', payload: { type: 'item_completed', item: {
+    type: 'CommandExecution', command: 'list sample', aggregated_output: 'saved output', exit_code: 0,
+  } } }), /list sample\nsaved output/);
+  assert.doesNotMatch(record({ type: 'custom_tool_call_output', output: 'data:image/png;base64,YWJjZA==' }), /YWJjZA/);
+});
+test('pages back to byte zero, resumes past a split multibyte record and rejects changed cursors', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'transcript-range-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const filename = path.join(dir, 'saved.jsonl');
+  const lines = Array.from({ length: 1250 }, (_, i) => row(message('ENTRY_' + i + ' ' + '文'.repeat(380))));
+  const large = 'start-large' + 'x'.repeat(PAGE_BYTES + 33) + 'end-large';
+  const ending = Buffer.from(row(message('last 🐈')).trimEnd());
+  await fs.writeFile(filename, lines.slice(0, 500).join('') + row({ type: 'function_call_output', output: large }) + lines.slice(500).join(''));
+  await fs.appendFile(filename, ending.subarray(0, -6));
+  const tail = await readTranscript(filename, 'a');
+  let page = tail;
+  const earlier = [page.text];
+  while (page.before) {
+    const oldStart = page.start;
+    page = await readTranscript(filename, 'a', { before: page.before });
+    assert.equal(page.end, oldStart);
+    earlier.unshift(page.text);
+  }
+  const text = earlier.join('\n\n');
+  assert(earlier.length > 2);
+  assert.deepEqual([...text.matchAll(/ENTRY_(\d+)/g)].map(x => +x[1]), lines.map((_, i) => i));
+  assert(text.includes(large)); assert(!text.includes('last 🐈'));
+  let after = await readTranscript(filename, 'a', { after: tail.after });
+  assert.equal(after.text, ''); assert.equal(after.after, tail.after);
+  await fs.appendFile(filename, ending.subarray(-6));
+  after = await readTranscript(filename, 'a', { after: tail.after });
+  assert.match(after.text, /last 🐈/);
+  await fs.appendFile(filename, '\n' + lines.slice(0, 700).join(''));
+  let appended = '';
+  do {
+    after = await readTranscript(filename, 'a', { after: after.after });
+    appended += after.text;
+  } while (after.more);
+  assert.equal([...appended.matchAll(/ENTRY_\d+/g)].length, 700);
+  assert(!appended.includes('last 🐈'));
+  await assert.rejects(readTranscript(filename, 'b', { after: after.after }), { status: 409 });
+  await fs.rename(filename, filename + '.old');
+  await fs.writeFile(filename, lines.join(''));
+  await assert.rejects(readTranscript(filename, 'a', { before: tail.before }), { status: 409 });
+  const newPage = await readTranscript(filename, 'a');
+  await fs.writeFile(filename, lines[0]);
+  await assert.rejects(readTranscript(filename, 'a', { after: newPage.after }), { status: 409 });
+  await assert.rejects(readTranscript(filename, 'a', { after: '-1' }), /无效/);
+});

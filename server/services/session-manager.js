@@ -381,11 +381,14 @@ class SessionManager extends EventEmitter {
     finally { if (this.paneStarts.get(name) === task) this.paneStarts.delete(name); }
   }
 
-  async mobile(name, full = false) {
+  async mobile(name, full = false, range = {}) {
+    const session = this.getSession(name);
+    if (full && (session.shell === 'codex' || session.activity?.detected || session.codexThreadId)) {
+      return require('./codex-transcript').sessionTranscript(this, session, range);
+    }
     await this.ensurePane(name);
     // A resumed Codex daemon can initialize over several observations. Give
     // that bounded warm-up time to recover its saved answer without new input.
-    const session = this.getSession(name);
     if (!full && (session.shell === 'codex' || session.activity?.detected) && !this.activity.messages(name)?.length) {
       if (this.activity.ready) await this.activity.ready(name);
       else await this.activity.poll?.();

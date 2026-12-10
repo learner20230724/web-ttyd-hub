@@ -124,12 +124,12 @@ class CodexHistory {
     catch { throw new Error('会话文件已移除或不可读取'); }
     const relative = path.relative(root, file);
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.jsonl')) throw new Error('会话文件不在 Codex 历史目录中');
-    const { text } = await readChunk(file, 128 * 1024);
+    const { text, stat } = await readChunk(file, 128 * 1024);
     let meta;
     try { meta = JSON.parse(text.split('\n')[0]); } catch {}
     if (meta?.type !== 'session_meta' || meta.payload?.id?.toLowerCase() !== row.id ||
         typeof meta.payload.cwd !== 'string' || pathKey(meta.payload.cwd) !== pathKey(cwd)) throw new Error('会话元数据与所选项目不一致');
-    return { ...row, rolloutPath: file };
+    return { ...row, rolloutPath: file, fileIdentity: `${stat.dev}:${stat.ino}` };
   }
   async preview(cwd, id) {
     const row = await this.thread(cwd, id);

@@ -3,6 +3,7 @@ const { matchesThread, currentThread } = require('../services/session-identity')
 const files = require('../services/session-files');
 const contentResponse = require('../services/content-response');
 const { getProjects, resolveProject } = require('../services/codex-projects');
+const { readTranscript, sendTranscript } = require('../services/codex-transcript');
 const { history, pathKey } = require('../services/codex-history');
 
 module.exports = function (sessionManager) {
@@ -117,6 +118,15 @@ module.exports = function (sessionManager) {
     } catch (err) { res.status(err.status || 400).json({ error: err.message }); }
   });
 
+  router.get('/codex-history/:id/transcript', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const row = await history().thread(await resolveProject(req.query.cwd), req.params.id);
+      const page = await readTranscript(row.rolloutPath, row.id, req.query, row.fileIdentity);
+      await sendTranscript(req, res, page);
+    } catch (err) { res.status(err.status || 400).json({ error: err.code ? '无法读取会话文件' : err.message }); }
+  });
+
   router.get('/codex-history/:id', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try { res.json(await history().preview(await resolveProject(req.query.cwd), req.params.id)); }
@@ -188,11 +198,12 @@ module.exports = function (sessionManager) {
     try {
       const full = req.query.view === 'full';
       const scope = contentScope(req, full ? 'full' : 'answer');
-      const data = req.query.before !== undefined && !full ? await sessionManager.activity.earlier(req.params.name, req.query.before) : await sessionManager.mobile(req.params.name, full);
+      const data = req.query.before !== undefined && !full ? await sessionManager.activity.earlier(req.params.name, req.query.before) : await sessionManager.mobile(req.params.name, full, req.query);
       if (scope !== contentScope(req, full ? 'full' : 'answer')) throw replacedSession();
       const current = sessionManager.getSession(req.params.name);
       res.set('X-TTYD-State', Buffer.from(JSON.stringify({ name: current.name, createdAt: current.createdAt, codexThreadId: currentThread(current), stateEpoch: current.stateEpoch, activityRevision: current.activityRevision, verifiedAt: current.verifiedAt, activity: current.activity && { ...current.activity, ...(current.activity.error ? { error: String(current.activity.error).slice(0, 256) } : {}) } })).toString('base64url'));
-      sendContent(req, res, data, scope);
+      if (full && data.after) await sendTranscript(req, res, data);
+      else sendContent(req, res, data, scope);
     }
     catch (err) { res.status(err.status || 400).json({ error: err.message }); }
   });

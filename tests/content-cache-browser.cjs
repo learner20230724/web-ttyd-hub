@@ -18,7 +18,7 @@ async function until(predicate, label) {
 
 (async () => {
   const session = { name:'content-cache-fixture', displayName:'正文差异缓存合成会话', createdAt:'2026-10-20T00:00:00Z',
-    shell:'codex', status:'running', activity:{ available:true, detected:true, busy:false, phase:'completed', completed:'fixture-turn' } };
+    shell:'bash', status:'running', activity:{ available:true, detected:false, busy:false, phase:'completed', completed:'fixture-turn' } };
   const manager = new EventEmitter();
   manager.sessions = new Map([[session.name, session]]); manager.list = () => [session];
   manager.sync = new SessionSync(manager);
@@ -63,7 +63,7 @@ async function until(predicate, label) {
   });
   app.post('/api/sessions/:name/input', (_req, res) => { inputs++; res.json({ ok:true }); });
   app.post('/api/sessions/sync', (req, res) => res.json(manager.sync.apply(req.body)));
-  serveFrontend(app, path.join(__dirname, '../server/public'));
+  serveFrontend(app, process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../server/public'));
   const server = app.listen(0, '127.0.0.1'), wss = setupWebSocket(server, manager);
   await once(server, 'listening');
   let browser;

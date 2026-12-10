@@ -19,8 +19,11 @@ import CodexQuestions from './CodexQuestions.vue'
 import FilePicker from './FilePicker.vue'
 import ImageAttachments from './ImageAttachments.vue'
 import MessageImages from './MessageImages.vue'
-const emit = defineEmits(['show-execution'])
-const props = defineProps({ desktop: Boolean, positions: { type: Map, required: true }, navigationOpen: Boolean, showExecution: Boolean, refreshTrigger: Number, readingVisible: { type: Boolean, default: true }, fontSize: { type: Number, default: 16 } })
+import PendingMessages from './PendingMessages.vue'
+import TranscriptReader from './TranscriptReader.vue'
+import { transcriptKey } from '../utils/transcript-cache.mjs'
+const emit = defineEmits(['show-execution', 'show-terminal'])
+const props = defineProps({ desktop: Boolean, positions: { type: Map, required: true }, navigationOpen: Boolean, showExecution: Boolean, liveScreen: Boolean, suspended: Boolean, refreshTrigger: Number, readingVisible: { type: Boolean, default: true }, fontSize: { type: Number, default: 16 } })
 const store = useSessionStore()
 const session = computed(() => store.sessions.find(s => s.name === store.current))
 const status = computed(() => session.value ? store.activityStatus(session.value) : null)
@@ -50,7 +53,11 @@ const elapsed = computed(() => {
 })
 const content = shallowRef({}), error = ref(''), draft = ref(''), sending = ref(false), more = ref(false)
 const answerStartedAt = ref(Date.now())
-const codexAnswer = computed(() => !props.showExecution && (session.value?.shell === 'codex' || session.value?.activity?.detected))
+const codex = computed(() => session.value?.shell === 'codex' || session.value?.activity?.detected || Boolean(session.value?.codexThreadId))
+const codexAnswer = computed(() => !props.showExecution && codex.value)
+const showTranscript = computed(() => props.showExecution && !props.liveScreen && codex.value)
+const readerView = computed(() => props.liveScreen ? 'screen' : props.showExecution ? 'full' : 'answer')
+const transcript = ref(null)
 const answerData = computed(() => Array.isArray(content.value.messages) ? content.value : null)
 const answerUnavailable = computed(() => codexAnswer.value && (content.value.sourceState === 'unavailable' || !Array.isArray(answerData.value?.messages)))
 const answerPlaceholder = computed(() => !answerUnavailable.value ? '此会话还没有回答。' : store.cachedSnapshot
@@ -58,7 +65,7 @@ const answerPlaceholder = computed(() => !answerUnavailable.value ? '此会话�
   error.value ? '暂时无法读取回答，正在自动重试。' : Object.keys(content.value).length
     ? '正在同步…' : now.value - answerStartedAt.value >= 10000
       ? '正在同步…' : '正在读取回答…')
-const questionPending = ref(false), questionSupport = ref(null)
+const questionPending = ref(false)
 const pane = ref(null), composerInput = ref(null), follow = ref(true)
 const imagePicker = ref(null), imageUploading = ref(false), imageDrafts = ref({})
 const fileDrafts = ref({})
@@ -286,11 +293,14 @@ function contentBehind(displayed, activity = {}) {
 }
 // Selection and a completion notification are not proof that the reply was seen.
 // The content snapshot carries the completion it actually includes.
-const releaseReadGuard = store.setReadGuard(selected => props.readingVisible && follow.value && atLatest() &&
+const releaseReadGuard = store.setReadGuard(selected => props.readingVisible && (showTranscript.value
+  ? transcript.value?.hasRead(selected.activity)
+  : follow.value && atLatest() &&
   (!codexAnswer.value || Array.isArray(answerData.value?.messages)) &&
-  visibleKey === contentKey(selected, props.showExecution ? 'full' : 'answer') &&
+  visibleKey === contentKey(selected, readerView.value) &&
   (codexAnswer.value ? answerData.value?.completed : content.value.completed) === selected.activity?.completed &&
-  !contentBehind(codexAnswer.value ? answerData.value : content.value, selected.activity))
+  !contentBehind(codexAnswer.value ? answerData.value : content.value, selected.activity)))
+watch(() => props.suspended, paused => { if (!paused) void refresh(epoch, true) })
 watch(() => props.readingVisible, () => store.markRead(), { flush: 'post' })
 function nearHistoryStart() {
   if (props.desktop && !switching && !props.showExecution && pane.value?.scrollTop <= 64 &&
@@ -341,14 +351,14 @@ function refreshDelay() {
   const activity = session.value?.activity || {}
   // Readable cache can still be an earlier turn or a partial reply. A completed
   // lamp is not proof that the answer displayed has reached that snapshot.
-  const displayed = codexAnswer.value ? answerData.value : content.value
+  const displayed = showTranscript.value ? transcript.value?.head : codexAnswer.value ? answerData.value : content.value
   return activity.busy || activity.available === false || activity.phase === 'unknown' || answerUnavailable.value ||
     contentBehind(displayed, activity) || error.value || pendingMessages.value.length || sending.value || questionPending.value || Date.now() < quickRefreshUntil ? 1200 : 5000
 }
 async function refresh(token = epoch, fresh = false) {
-  if (disposed || token !== epoch) return
+  if (disposed || token !== epoch || props.suspended) return
   clearTimeout(timer)
-  const selected = session.value, view = props.showExecution ? 'full' : 'answer'
+  const selected = session.value, view = readerView.value
   // A cached name may now belong to a replacement session on the server. Keep
   // disk readable, but wait for the authoritative list before requesting data.
   if (!selected || pageHidden() || store.cachedSnapshot) return
@@ -356,12 +366,19 @@ async function refresh(token = epoch, fresh = false) {
   readingInFlight = true
   const current = () => !disposed && token === epoch && sequence === refreshSequence
   try {
-    const entry = await fetchContent(selected, view, { fresh })
+    if (showTranscript.value) {
+      await nextTick()
+      if (!current()) return
+      await transcript.value?.refresh(fresh)
+    } else {
+      const entry = await fetchContent(selected, view, { fresh })
+      if (!current()) return
+      if (view === 'answer') reconcilePending(selected.name, entry.data)
+      await display(entry)
+    }
     if (!current()) return
-    if (view === 'answer') reconcilePending(selected.name, entry.data)
-    await display(entry)
     error.value = ''
-    if (view === 'full' && pendingMessages.value.length) {
+    if (view !== 'answer' && pendingMessages.value.length) {
       void fetchContent(selected, 'answer').then(answer => { if (token === epoch) reconcilePending(selected.name, answer.data) }).catch(() => {})
     }
   } catch (e) {
@@ -392,11 +409,10 @@ watch(() => [store.current, session.value?.activity?.phase, session.value?.activ
   // A newly completed turn still replaces an older in-flight progress request.
   if (value[0] === previous?.[0] && value.slice(1).some((item, index) => item !== previous[index + 1])) void refresh(epoch, Boolean(value[3] && value[3] !== previous[3]))
 })
-watch([() => store.current, () => props.showExecution, () => session.value?.createdAt, () => store.cachedSnapshot, () => props.refreshTrigger, () => session.value?.codexThreadId || session.value?.resumeThreadId], async ([name, full]) => {
+watch([() => store.current, readerView, () => session.value?.createdAt, () => store.cachedSnapshot, () => props.refreshTrigger, () => session.value?.codexThreadId || session.value?.resumeThreadId], async ([name, view]) => {
   savePosition()
   const token = ++epoch, selected = session.value
   clearTimeout(timer); readingInFlight = false; nextReadAt = Date.now(); error.value = ''; answerStartedAt.value = Date.now(); switching = true
-  const view = full ? 'full' : 'answer'
   const nextKey = selected ? contentKey(selected, view) : null
   if (visibleKey !== nextKey) {
     const saved = props.positions.get(nextKey)
@@ -405,7 +421,7 @@ watch([() => store.current, () => props.showExecution, () => session.value?.crea
   }
   visibleKey = nextKey
   follow.value = props.positions.get(visibleKey)?.follow ?? true
-  const cached = selected ? peekContent(selected, view) : null
+  const cached = selected && !showTranscript.value ? peekContent(selected, view) : null
   content.value = {} // A different session must never display the previous session's text.
   if (cached) await display(cached, true)
   if (disposed || token !== epoch) return
@@ -413,17 +429,17 @@ watch([() => store.current, () => props.showExecution, () => session.value?.crea
   // Disk reads run independently of the network, so unavailable browser storage
   // cannot hold up a fresh response. The unseen view only warms from local disk;
   // downloading full terminal logs waits until the user actually opens them.
-  if (!cached) void loadContent(selected, view).then(stored => {
+  if (!cached && !showTranscript.value) void loadContent(selected, view).then(stored => {
     if (token === epoch) return display(stored, true)
   })
-  const other = full ? 'answer' : 'full'
-  if (!peekContent(selected, other)) void loadContent(selected, other).then(entry => {
+  const other = view === 'answer' ? 'full' : 'answer'
+  if ((other === 'answer' || !codex.value) && !peekContent(selected, other)) void loadContent(selected, other).then(entry => {
     if (entry && token === epoch && other === 'answer') reconcilePending(name, entry.data)
   }).catch(() => {})
   if (!store.cachedSnapshot) void refresh(token, true)
   if (token === epoch) { await nextTick(); switching = false }
 }, { immediate: true })
-watch(() => props.fontSize, async () => { if (follow.value) await bottom() })
+watch(() => props.fontSize, async () => { if (follow.value && !showTranscript.value) await bottom() })
 function composerEnter(event) {
   if (event.shiftKey || event.isComposing || event.target.composing || event.keyCode === 229) return
   // Touchscreen laptops and phones with a keyboard also report a physical Enter key.
@@ -459,7 +475,6 @@ async function send(key = 'Enter', withText = true) {
     await bottom()
   }
   if (disposed || !sameSession()) { sending.value = false; return }
-  if (!props.desktop && text && kind === 'command') emit('show-execution', true)
   const request = new AbortController()
   inputRequest = request
   let timedOut = false
@@ -484,7 +499,8 @@ async function send(key = 'Enter', withText = true) {
       }
     }
     if (store.current === name) {
-      if (props.desktop && text && kind === 'command') emit('show-execution', true)
+      if (text && kind === 'command' && codex.value) emit('show-terminal')
+      else if (text && kind === 'command') emit('show-execution', true)
       else { await bottom(); refresh() }
     }
   } catch (e) {
@@ -527,20 +543,27 @@ onBeforeUnmount(() => {
           <div class="mobile-session-title" :title="session.displayName || session.name">{{ session.displayName || session.name }}</div>
           <ActivityBadge  class="inline-status" :status="status" :title="elapsed ? `${status.detail}（本轮已运行 ${elapsed}）` : status.detail" />
           <span v-if="elapsed" class="elapsed">已运行 {{ elapsed }}</span>
+          <button v-if="!desktop && codex && session.status === 'running'" class="mobile-live" type="button" aria-label="实时终端"
+            :aria-current="liveScreen ? 'true' : undefined" @click="emit('show-terminal')">实时终端</button>
           <FilePicker v-if="canAttach && session.status === 'running'" :key="'files' + attachmentKey" compact :session="session" :busy="Boolean(uploadingName)" :disabled="sending || store.cachedSnapshot" @select="uploadFiles" />
           <ImageAttachments v-if="canAttach && session.status === 'running'" compact insert-into-terminal :paste-documents="uploadFiles" preview-target=".mobile-image-drafts" ref="imagePicker" :key="attachmentKey" v-model="attachments" :session="session" :disabled="sending || store.cachedSnapshot" @busy="imageUploading = $event" @error="inputErrors[session.name] = $event" />
         </div>
         <!-- Unavailable status stays in the title row; it needs no separate action or reading space. -->
         <div v-if="['waiting', 'error', 'interrupted'].includes(status.state) && !(status.state === 'waiting' && questionPending)" class="status-guidance" :class="status.state">
-          <p>{{ status.state === 'waiting' && questionSupport === false ? '此会话需在全文中作答，请按终端提示选择或跳过。' : status.detail }}</p>
-          <button v-if="!showExecution" type="button" @click="emit('show-execution', status.state === 'waiting')">查看全文 <span aria-hidden="true">↗</span></button>
+          <p>{{ status.state === 'waiting' ? '打开实时终端，按提示选择或跳过。' : status.detail }}</p>
+          <button v-if="status.state === 'waiting'" type="button" @click="emit('show-terminal')">进入实时终端</button>
+          <button v-else-if="!showExecution" type="button" @click="emit('show-execution', false)">查看全文 <span aria-hidden="true">↗</span></button>
         </div>
       </div>
-      <textarea v-if="desktop && !showExecution && session.status === 'running'" ref="menuInput" hidden
+      <textarea v-if="desktop && (!showExecution || showTranscript) && session.status === 'running'" ref="menuInput" hidden
         class="native-paste-target" tabindex="-1" aria-label="粘贴到消息输入框"
         @blur="$event.target.hidden = true" @keydown.esc.prevent="composerInput?.focus({preventScroll:true})"
         @input="insertDraftText($event.target.value); $event.target.value = ''"></textarea>
-      <div ref="pane" @mousedown.right="preparePasteMenu" @contextmenu="preparePasteMenu" :data-view="showExecution ? 'full' : 'answer'" class="mobile-reading" @scroll.passive="scrolled" @wheel.passive="$event.deltaY < 0 && nearHistoryStart()"
+      <TranscriptReader v-if="showTranscript" :key="transcriptKey(session)" ref="transcript" :session="session"
+        :positions="positions" :online="!store.cachedSnapshot && !suspended" @read="store.markRead()">
+        <PendingMessages :pending-messages="pendingMessages" :session="session" @dismiss="dismissPending" @loaded="alignReading" />
+      </TranscriptReader>
+      <div v-else ref="pane" @mousedown.right="preparePasteMenu" @contextmenu="preparePasteMenu" :data-view="readerView" class="mobile-reading" @scroll.passive="scrolled" @wheel.passive="$event.deltaY < 0 && nearHistoryStart()"
         :data-content-revision="(codexAnswer ? answerData : content)?.contentRevision || null"
         :data-content-completed="(codexAnswer ? answerData : content)?.completed || null">
         <template v-if="!showExecution && messages.length">
@@ -563,19 +586,14 @@ onBeforeUnmount(() => {
         <div v-if="codexAnswer && !messages.length" class="reading-placeholder answer-placeholder" role="status">
           <p>{{ answerPlaceholder }}</p>
         </div>
-        <article v-for="item in pendingMessages" :key="item.id" class="pending-message" :class="item.status" :role="item.status === 'uncertain' ? 'alert' : 'status'">
-          <div class="pending-text">{{ item.text }}</div>
-          <MessageImages v-if="item.images?.length" :images="item.images" :session-name="session.name" :generation="session.createdAt" @loaded="alignReading" />
-          <div class="pending-status">
-            <span>{{ item.status === 'sending' ? '发送中…' : item.status === 'delivered' ? (item.codex ? '已送达终端 · 等待 Codex 确认接收' : '已发送到终端') : item.error || '发送结果未确认，请查看全文模式后再决定是否重发' }}</span>
-            <button v-if="item.status !== 'sending'" type="button" aria-label="关闭发送提示" @click="dismissPending(item.id)">×</button>
-          </div>
-        </article>
+
+        <PendingMessages :pending-messages="pendingMessages" :session="session" @dismiss="dismissPending" @loaded="alignReading" />
         <div v-if="!codexAnswer && !Object.keys(content).length && !error" class="reading-placeholder" role="status">{{ store.cachedSnapshot ? '此视图暂无本地缓存，联网后自动加载。' : '正在加载会话…' }}</div>
       </div>
-      <button v-if="!follow" class="latest" @click="bottom">↓ 回到最新</button>
+
+      <button v-if="!showTranscript && !follow" class="latest" @click="bottom">↓ 回到最新</button>
       <p v-if="inputError || (error && !answerUnavailable)" class="mobile-error" role="alert">{{ inputError || error }}</p>
-      <CodexQuestions v-if="!store.cachedSnapshot && session.status === 'running' && session.activity?.detected" :session-name="session.name" @handled="refresh()" @pending="questionPending = $event" @support="questionSupport = $event" />
+      <CodexQuestions v-if="!store.cachedSnapshot && session.status === 'running' && session.activity?.detected" :session-name="session.name" @handled="refresh()" @pending="questionPending = $event" />
       <form v-if="session.status === 'running'" class="composer" @submit.prevent="send()">
         <div class="mobile-image-drafts"></div>
         <div v-if="files.length || uploadingName" class="file-drafts">
@@ -612,6 +630,8 @@ onBeforeUnmount(() => {
 .mobile-session-header { padding:5px 12px; border-bottom:1px solid #263143; background:#111a28; flex-shrink:0; }
 .mobile-title-row { display:flex; align-items:center; gap:8px; min-width:0; }
 .mobile-session-title { min-width:0; font-size:15px; font-weight:600; line-height:1.5; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mobile-live { flex:none; min-height:32px; color:#9ad7ff; border:0; background:transparent; padding:4px; font-size:12px; cursor:pointer; }
+.mobile-live[aria-current] { background:#19344b; }
 .mobile-title-row > .file-picker { margin-left:auto; }
 .file-drafts { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding-bottom:6px; max-height:24vh; overflow:auto; }
 .draft-file { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-width:0; padding-left:8px; background:#25364b; border-radius:6px; font-size:13px; }
@@ -631,11 +651,6 @@ onBeforeUnmount(() => {
 .reading-placeholder { color:#98a9c0; font-size:14px; text-align:center; padding:24px 0; }
 .answer-placeholder p { margin:0 0 12px; }.answer-placeholder button { color:#a9d7ff; background:transparent; text-decoration:underline; }
 .message { margin:0 0 24px; line-height:1.75; font-size:var(--reading-size); overflow-wrap:anywhere; user-select:text }
-.pending-message { margin:16px 0; padding:12px 14px; border:1px dashed #52729b; border-radius:14px; background:#18273d; }
-.pending-text { font-size:var(--reading-size); white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; }
-.pending-status { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; font-size:12px; color:#93c5fd; }
-.pending-status button { min-height:32px; min-width:32px; padding:0; background:transparent; font-size:20px; }
-.pending-message.uncertain { border-color:#fda4af; }.uncertain .pending-status { color:#fda4af; }
 .message.user { background:#1c2a40; border-radius:14px; padding:12px 14px; }
 .speaker { color:#7dd3fc; font-size:12px; font-weight:600; margin-bottom:8px }
 .user .speaker { color:#c4b5fd }

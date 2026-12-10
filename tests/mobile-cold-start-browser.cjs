@@ -25,6 +25,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
   const row = (type, payload) => JSON.stringify({ type, timestamp: createdAt, payload }) + '\n';
   await fs.writeFile(filename, row('event_msg', { type: 'task_started', turn_id: 'historical' }) +
     row('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: '合成历史问题' }] }) +
+    row('response_item', { type: 'function_call_output', output: 'TOOL_DETAIL_ONLY_IN_FULL' }) +
     row('response_item', { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: answer }] }) +
     row('event_msg', { type: 'task_complete', turn_id: 'historical' }));
   let bound = false, inputCalls = 0, discoveryReads = 0, acceptInputs = false, generation = 0;
@@ -124,7 +125,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
           'An optional cached terminal snapshot is not a failed answer request');
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '01-cold-start-fallback.png') });
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-        await f.page.getByText(/TOOL_DETAIL_ONLY_IN_FULL/).waitFor({ timeout: 1000 });
+        await f.page.getByText('正在等待这段会话的文字记录…', { exact: true }).waitFor({ timeout: 1000 });
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
         await f.page.getByText(cachedFallback ? dialoguePending : '正在读取回答…', { exact: true }).waitFor({ timeout: 1000 });
         assert.equal(f.inputs, 0);
@@ -173,7 +174,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
       assert.equal(await unavailable.page.locator('.status-guidance').count(), 0, 'An unavailable answer needs no additional header banner');
       await unavailable.page.screenshot({ path: path.join(screenshots, '05-answer-source-unavailable.png') });
       await unavailable.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await unavailable.page.getByText(/TOOL_DETAIL_ONLY_IN_FULL/).waitFor({ timeout: 1000 });
+      await unavailable.page.getByText('正在等待这段会话的文字记录…', { exact: true }).waitFor({ timeout: 1000 });
       assert.equal(unavailable.inputs, 0);
       await unavailable.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await unavailable.discover();

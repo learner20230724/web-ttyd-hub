@@ -9,7 +9,7 @@ defineProps({
   mobile: Boolean, // New prop to detect if we are in mobile mode (optional, or just use css media queries)
 });
 
-const emit = defineEmits(["create", "select"]);
+const emit = defineEmits(["create", "select", "history"]);
 const store = useSessionStore();
 function select(name) { store.select(name); emit('select'); }
 const list = ref(null);
@@ -134,6 +134,7 @@ onBeforeUnmount(() => finishDrag());
     <details v-if="!collapsed" class="archive-section">
       <summary>归档（{{ store.archivedSessions.length }}）</summary>
       <p class="sort-hint">进程保留 30 分钟，到期自动终止</p>
+      <button class="archive-history" type="button" @click="emit('history')">查看历史全文</button>
       <div class="archive-list">
         <SessionCard v-for="s in store.archivedSessions" :key="s.name" :session="s" :collapsed="false" />
         <p v-if="!store.archivedSessions.length" class="sort-hint">暂无归档会话</p>
@@ -145,6 +146,7 @@ onBeforeUnmount(() => finishDrag());
 <style scoped>
 .archive-section { flex-shrink:0; max-height:40%; overflow:auto; border-top:1px solid var(--border-color); padding:8px; }
 .archive-section summary { cursor:pointer; font-size:12px; color:var(--text-secondary); padding:8px; }
+.archive-history { margin:0 8px 8px; color:#aad9ff; background:transparent; padding:6px 8px; border:0; cursor:pointer; }
 .archive-list { display:flex; flex-direction:column; gap:4px; }
 
 .sort-hint { margin: 0; padding: 4px 16px 8px; color: var(--text-tertiary); font-size: 11px; line-height: 1.5; }

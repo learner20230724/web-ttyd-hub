@@ -116,7 +116,7 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
       await page.locator('.status-guidance.waiting').waitFor();
       assert.equal(await page.locator('.working-badge').textContent(), '1', 'Changes to the selected session do not affect the count of other workers');
       if (width === 412) await page.screenshot({ path: path.join(output, 'status-waiting-412.png') });
-      await page.getByRole('button', { name: '查看全文' }).tap();
+      await page.getByRole('button', { name: '进入实时终端' }).tap();
       await page.locator('.mobile-navigation').waitFor();
       assert.equal(await page.getByLabel('消息输入').inputValue(), '保留这条尚未发送的中文草稿');
       await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();

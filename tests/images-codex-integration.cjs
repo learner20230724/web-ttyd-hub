@@ -154,7 +154,7 @@ async function checkCodexWheel(page, modelRequests) {
     }
     await desktop.goto(base);
     await desktop.locator('.session-card').click();
-    await desktop.getByRole('button', { name: '全文', exact: true }).click();
+    await desktop.getByRole('button', { name: '实时终端', exact: true }).click();
     await checkCodexWheel(desktop, () => requests);
     console.log('PASS: portrait fullscreen Codex wheel, first and latest rows, drag-to-copy, unsent draft, session-local mouse mode');
     return;
@@ -165,8 +165,8 @@ async function checkCodexWheel(page, modelRequests) {
     const desktop = await browser.newPage({ viewport: { width: 1150, height: 720 } });
     await desktop.goto(base);
     await desktop.locator('.session-card').click();
-    const fullTab = desktop.getByRole('button', { name: '全文', exact: true });
-    await checkFileDrafts({ page, desktop, fullTab, requests: () => requests });
+    const terminalTab = desktop.getByRole('button', { name: '实时终端', exact: true });
+    await checkFileDrafts({ page, desktop, terminalTab, requests: () => requests });
     console.log('PASS pasted workbook, draft removal and reload, 100 MiB and 20-file boundaries, real Codex reads B2, mixed desktop terminal paste');
     return;
   }
@@ -258,7 +258,7 @@ async function checkCodexWheel(page, modelRequests) {
   desktop.on('pageerror',e=>errors.push(e.message));
   await desktop.goto(base); await desktop.locator('.session-card').click();
   const answerTab = desktop.getByRole('button',{name:'回答',exact:true});
-  const fullTab = desktop.getByRole('button',{name:'全文',exact:true});
+  const terminalTab = desktop.getByRole('button',{name:'实时终端',exact:true});
   assert.equal(await desktop.getByRole('button',{name:'方向键与回车'}).count(),0);
   const replyImages = desktop.locator('.mobile-reading[data-view="answer"] .message.assistant .image-preview img');
   await replyImages.first().waitFor({timeout:6000});
@@ -347,9 +347,9 @@ async function checkCodexWheel(page, modelRequests) {
   await reader.hover(); await desktop.mouse.wheel(0,-120);
   await desktop.getByRole('button',{name:'↓ 回到最新'}).waitFor();
   const top = await reader.evaluate(el=>el.scrollTop);
-  await fullTab.click();
+  await terminalTab.click();
   await desktop.waitForFunction(()=>document.querySelector('.terminal-host')?.terminal?.options.disableStdin===false);
-  assert.equal(await fullTab.getAttribute('aria-pressed'),'true');
+  assert.equal(await terminalTab.getAttribute('aria-current'),'true');
   assert.equal(await replyImages.count(),0);
   await answerTab.click();
   await checkLatest();
@@ -357,7 +357,7 @@ async function checkCodexWheel(page, modelRequests) {
   await until(()=>reader.evaluate((el,top)=>Math.abs(el.scrollTop-top)<2,top));
   await desktop.getByRole('button',{name:'↓ 回到最新'}).click();
   if(process.env.HUB_IMAGES_SCREENSHOT)await desktop.screenshot({path:process.env.HUB_IMAGES_SCREENSHOT});
-  await fullTab.click();
+  await terminalTab.click();
   await desktop.waitForFunction(()=>document.querySelector('.terminal-host')?.terminal?.options.disableStdin===false);
   assert.equal(await desktop.locator('.terminal-images .image-preview').count(),0);
   await desktop.locator('.xterm-helper-textarea').focus();
@@ -366,7 +366,7 @@ async function checkCodexWheel(page, modelRequests) {
   await answerTab.click();
   assert.equal(await input.inputValue(),'保留桌面草稿\n');
   await input.fill('');
-  await fullTab.click();
+  await terminalTab.click();
   await desktop.waitForFunction(()=>{
     const t=document.querySelector('.terminal-host')?.terminal, b=t?.buffer.active;
     return t?.options.disableStdin===false && Array.from({length:t.rows},(_,i)=>b.getLine(b.viewportY+i)?.translateToString(true)).some(row=>row?.includes('KEEP_DRAFT'));
@@ -437,7 +437,7 @@ async function checkCodexWheel(page, modelRequests) {
   }
   // A screenshot and an immediate Enter must reach Codex as one image turn,
   // even with the clipboard focus on the toolbar and the upload held in flight.
-  for (const tab of [answerTab, fullTab]) {
+  for (const tab of [answerTab, terminalTab]) {
     await tab.click();
     if (tab === answerTab) await input.fill('');
     else await desktop.waitForFunction(() => document.querySelector('.terminal-host')?.terminal?.options.disableStdin === false);
@@ -458,8 +458,8 @@ async function checkCodexWheel(page, modelRequests) {
     assert.equal(lastUserInput.filter(item => item.type === 'input_image').length, 1);
   }
   console.log('PASS actual Codex receives one image turn after page-level paste and immediate Enter in Answer and Full');
-  for (const tab of [answerTab, fullTab]) {
-    const text = tab === answerTab ? '回答页粘贴第一行\n保留第二行' : '全文页粘贴第一行\n保留第二行';
+  for (const tab of [answerTab, terminalTab]) {
+    const text = tab === answerTab ? '回答页粘贴第一行\n保留第二行' : '终端页粘贴第一行\n保留第二行';
     await tab.click();
     if (tab === answerTab) await input.waitFor();
     else await desktop.waitForFunction(() => document.querySelector('.terminal-host')?.terminal?.options.disableStdin === false);

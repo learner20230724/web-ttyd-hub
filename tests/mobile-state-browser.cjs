@@ -49,6 +49,16 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
   };
   manager.history = async name => ({ text: `完整终端 ${name} 版本 ${version}` });
   let sourceDirectory, finishSource;
+  if (!footerFailure && !titleBinding && shell === 'codex') {
+    sourceDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'hub-reader-text-'));
+    manager.activity.states = new Map();
+    for (const s of sessions) {
+      const filename = path.join(sourceDirectory, s.name + '.jsonl');
+      const row = { type: 'response_item', payload: { type: 'function_call_output', output: '保存的执行记录 ' + s.name + ' 版本 0' } };
+      await fs.writeFile(filename, JSON.stringify(row) + '\n');
+      manager.activity.states.set(s.name, { generation: s.createdAt, path: filename });
+    }
+  }
   if (footerFailure || titleBinding) {
     sourceDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'hub-reader-source-'));
     const directory = path.join(sourceDirectory, 'sessions', 'today');
@@ -141,7 +151,13 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       session.activity = { available: true, busy: false, phase: 'completed', completed: `${name}:done` };
       if (notify) manager.emit('session:activity', session);
     },
-    nextContent() { version++; },
+    nextContent() {
+      version++;
+      for (const [name, state] of manager.activity.states || []) {
+        const row = { type: 'response_item', payload: { type: 'function_call_output', output: '保存的执行记录 ' + name + ' 版本 ' + version } };
+        require('node:fs').appendFileSync(state.path, JSON.stringify(row) + '\n');
+      }
+    },
     longContent() { longContent = true; version++; },
     answersAvailable(value) {
       unavailableAnswers = !value;
@@ -149,7 +165,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
     },
     async close() {
       await context.close(); wss.clients.forEach(ws => ws.terminate()); wss.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
-      if (sourceDirectory) { manager.activity.close(); await fs.rm(sourceDirectory, { recursive: true, force: true }); }
+      if (sourceDirectory) { manager.activity.close?.(); await fs.rm(sourceDirectory, { recursive: true, force: true }); }
     },
   };
 }
@@ -218,7 +234,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
     await experiment('remove IndexedDB dependency: live answer/full remain usable', { blockedStorage: true }, async f => {
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor({ timeout: 1500 });
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor({ timeout: 1000 });
+      await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 1000 });
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor({ timeout: 500 });
     });
@@ -252,7 +268,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
         await otherView.tap();
         assert.equal(await activeView.count(), 1);
         assert.equal(await activeView.textContent(), full ? '全文' : '回答');
-        if (full) await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor({ timeout: 1000 });
+        if (full) await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 1000 });
         else {
           await f.page.locator('.answer-placeholder').waitFor({ timeout: 1000 });
           assert.equal(await f.page.locator('.mobile-output').count(), 0);
@@ -262,7 +278,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor();
       assert.equal(await activeView.textContent(), '回答');
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor();
+      await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor();
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor();
       f.answersAvailable(false); f.nextContent();
@@ -271,7 +287,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await f.page.locator('.mobile-output').count(), 0);
       assert.equal(await activeView.textContent(), '回答');
       await otherView.tap();
-      await f.page.getByText('完整终端 reader 版本 1', { exact: true }).waitFor({ timeout: 1000 });
+      await f.page.getByText(/保存的执行记录 reader 版本 1/).waitFor({ timeout: 1000 });
       await otherView.tap();
       await f.page.locator('.answer-placeholder').waitFor({ timeout: 1000 });
       f.answersAvailable(true);
@@ -286,7 +302,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       await f.page.getByText('此会话还没有回答。', { exact: true }).waitFor({ timeout: 1500 });
       assert.equal(await f.page.locator('.mobile-output').count(), 0);
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor({ timeout: 1000 });
+      await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 1000 });
       assert.equal(f.inputs, 0);
     });
     await experiment('ordinary shells keep readable terminal output in either view', { unavailableAnswers: true, shell: 'bash' }, async f => {
@@ -306,7 +322,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await f.page.locator('.mobile-output').count(), 0);
       assert.equal(await f.page.getByText('旧版误存的终端全文', { exact: true }).count(), 0);
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor({ timeout: 1000 });
+      await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 1000 });
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       f.answersAvailable(true);
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor();
@@ -330,7 +346,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       });
       else {
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-        await f.page.getByText(/完整终端 reader/).waitFor();
+        await f.page.getByText(/保存的执行记录 reader/).waitFor();
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       }
       await f.page.getByText('精简回答 reader 版本 1', { exact: true }).waitFor({ timeout: 1500 });
@@ -370,13 +386,13 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await activeView.textContent(), '回答');
       assert.equal(await otherView.textContent(), '全文');
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor();
+      await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor();
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await f.page.getByLabel('消息输入').fill('未发送的草稿');
       await f.context.route('**/api/sessions/reader/mobile**', () => {});
       for (let i = 0; i < 3; i++) {
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-        await f.page.getByText('完整终端 reader 版本 0', { exact: true }).waitFor({ timeout: 500 });
+        await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 500 });
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
         await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor({ timeout: 500 });
         assert.equal(await activeView.textContent(), '回答');

@@ -20,7 +20,7 @@ for (const [platform, Manager] of [
     const second = Manager.prototype.mobile.call(manager, session.name);
     await new Promise(resolve => setImmediate(resolve));
     const full = await Manager.prototype.mobile.call(manager, session.name, true);
-    assert.equal(full.text, 'Full terminal output');
+    assert.equal(full.sourceState, 'unavailable');
     assert.equal(answered, false, 'First answer must wait for initialization instead of returning terminal output');
     assert.equal(polls, 1, 'Concurrent answer requests share one warm-up observation');
     activity.states.set(session.name, { messages: replies });
@@ -29,7 +29,7 @@ for (const [platform, Manager] of [
       assert.deepEqual(result.messages, replies); assert.equal(result.completed, 'saved-turn');
       assert.equal(result.text, undefined);
     }
-    assert.equal(captures, 1, 'Only the explicit full request captures terminal output');
+    assert.equal(captures, 0, 'Neither reading view captures terminal output');
   });
 
   test(`${platform} a verified new conversation has an empty answer instead of masquerading as terminal output`, async () => {
@@ -40,7 +40,7 @@ for (const [platform, Manager] of [
       history: async () => { captures++; return { text: 'Welcome to the terminal' }; } };
     const answer = await Manager.prototype.mobile.call(manager, 'fixture');
     assert.deepEqual(answer.messages, []); assert.equal(answer.text, undefined); assert.equal(captures, 0);
-    assert.equal((await Manager.prototype.mobile.call(manager, 'fixture', true)).text, 'Welcome to the terminal');
+    assert.equal((await Manager.prototype.mobile.call(manager, 'fixture', true)).sourceState, 'unavailable');
   });
 
   test(`${platform} loads the bound dialogue before falling back during the first observation`, async () => {
@@ -60,11 +60,11 @@ for (const [platform, Manager] of [
     assert.equal(answer.text, undefined);
     assert.equal(polls, 1);
     const full = await Manager.prototype.mobile.call(manager, 'fixture', true);
-    assert.match(full.text, /Terminal command and tool output/);
+    assert.equal(full.sourceState, 'unavailable');
     assert.equal(polls, 1, 'Full view does not wait on dialogue discovery');
   });
 
-  test(`${platform} keeps unavailable dialogue separate from explicit full terminal output`, async () => {
+  test(`${platform} never substitutes a terminal frame for a missing saved record`, async () => {
     for (const session of [
       { shell: 'codex', activity: { available: false } },
       { shell: 'bash', activity: { detected: true, available: false } },
@@ -82,8 +82,8 @@ for (const [platform, Manager] of [
       assert.equal(answer.text, undefined);
       assert.equal(captures, 0, 'Answer does not masquerade as full output');
       const full = await Manager.prototype.mobile.call(manager, 'fixture', true);
-      assert.match(full.text, /Final reply remains readable/);
-      assert.equal(captures, 1);
+      assert.equal(full.sourceState, 'unavailable');
+      assert.equal(captures, 0);
     }
   });
 
