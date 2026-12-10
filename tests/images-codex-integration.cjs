@@ -124,7 +124,10 @@ async function checkCodexWheel(page, modelRequests) {
     res.end();
   }).listen(0,'127.0.0.1');await once(model,'listening');
   await fs.writeFile(path.join(home,'config.toml'),`model = "fixture-model"\nmodel_provider = "fixture"\ncheck_for_update_on_startup = false\n[features]\nplugins = false\nin_app_updates = false\n[model_providers.fixture]\nname = "Fixture"\nbase_url = "http://127.0.0.1:${model.address().port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`);
-  const env={...process.env,CODEX_HOME:home,TMUX_TMPDIR:root,XDG_RUNTIME_DIR:root,HUB_IMAGE_DIR:path.join(root,'images')};
+  const env = {
+    ...process.env, CODEX_HOME: home, TMUX_TMPDIR: root, XDG_RUNTIME_DIR: root,
+    HUB_IMAGE_DIR: path.join(root, 'images'), HUB_FILE_DIR: path.join(root, 'files'),
+  };
   for(const key of ['TMUX','TMUX_PANE','OPENAI_API_KEY','CODEX_API_KEY','OPENAI_BASE_URL'])delete env[key];
   const socket=path.join(root,'initial.sock');
   initial=spawn('codex',['app-server','--listen',`unix://${socket}`],{env,stdio:'ignore'});

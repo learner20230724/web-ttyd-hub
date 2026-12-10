@@ -41,7 +41,7 @@ async function paste(tab, entries, target = 'textarea[aria-label="消息输入"]
   }, entries);
 }
 
-async function checkFileDrafts({ page, desktop, fullTab, requests }) {
+async function checkFileDrafts({ page, desktop, terminalTab, requests }) {
   const select = async (tab, files) => {
     const chooser = tab.waitForEvent('filechooser');
     await tab.getByRole('button', { name: '上传文件', exact: true }).click();
@@ -92,7 +92,7 @@ async function checkFileDrafts({ page, desktop, fullTab, requests }) {
   await page.locator('.pending-message').waitFor({ state: 'detached' });
   const user = await page.locator('article.message.user').last().innerText();
   assert(user.includes('附件：' + sample.name) && !user.includes(extra.name) && !user.includes('本机路径'));
-  await fullTab.click();
+  await terminalTab.click();
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64');
   await desktop.waitForFunction(() => document.querySelector('.terminal-host')?.terminal?.options.disableStdin === false);
   await paste(desktop, [{ name: sample.name, type: sample.mimeType, bytes: [...sample.buffer] },
