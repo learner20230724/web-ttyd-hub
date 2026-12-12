@@ -57,6 +57,7 @@ async function fixture(browser, initialMode = 'structured', initialPhase = 'fina
   app.get('/fixture-file.html', (_req, res) => res.send('<h1>Synthetic file</h1>'));
   app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../server/public')));
   const server = app.listen(0, '127.0.0.1'), wss = setupWebSocket(server, manager); await once(server, 'listening');
+  const terminals = require('./synthetic-terminal.cjs')(server, { sessions: new Map([[session.name, session]]) });
   const context = await browser.newContext(device);
   await context.addInitScript(({ name, createdAt }) => {
     localStorage.setItem('web-ttyd-hub.last-session.v1', JSON.stringify({ name, createdAt }));
@@ -85,7 +86,7 @@ async function fixture(browser, initialMode = 'structured', initialPhase = 'fina
     async close() {
       assert.equal(inputs, 0, 'Answer/status verification must never submit terminal input');
       assert.deepEqual(errors, []);
-      await context.close(); wss.clients.forEach(client => client.terminate()); wss.close();
+      await context.close(); wss.clients.forEach(client => client.terminate()); wss.close(); terminals.close();
       server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
     },
   };
@@ -116,6 +117,7 @@ async function successfulFallback(browser) {
     f.setReply('New live output while the source remains unavailable'); await f.refresh();
     assert.equal(await f.page.getByText(/New live output while the source remains unavailable/).count(), 0);
     await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
+    await f.page.locator('.history-search').tap();
     await f.page.getByText(new RegExp(fullDetail)).waitFor({ timeout: 1500 });
     assert.equal(await f.page.locator('.message').count(), 0);
     await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();

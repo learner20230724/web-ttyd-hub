@@ -25,6 +25,28 @@ function insertedImage(screen) {
   return marker && { slot: marker.slot, count: markers.length };
 }
 
+// Inline Codex can ignore pointer reports. On the prompt row, navigate with
+// its own editor keys. The caller verifies the final cell before any removal.
+async function moveCaret(io, screen, x, y) {
+  const line = screen.lines[y];
+  if (!io.fromHome || y !== screen.y || !line?.startsWith('› ')) return io.click(x, y);
+  const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  let column = 2, steps = 0;
+  for (const part of line.slice(2).split(/(\[Image #\d+\])/)) {
+    if (column >= x) break;
+    if (/^\[Image #\d+\]$/.test(part)) {
+      column += part.length;
+      steps++;
+    } else for (const { segment } of graphemes.segment(part)) {
+      if (column >= x) break;
+      column += width(segment);
+      steps++;
+    }
+  }
+  if (column !== x) throw conflict();
+  await io.fromHome(steps);
+}
+
 async function removeImage(io, target) {
   const start = await io.read();
   const markers = draft(start);
@@ -44,7 +66,7 @@ async function removeImage(io, target) {
     throw conflict();
   }
   if (start.x !== marker.x || start.y !== marker.y) {
-    await io.click(marker.x, marker.y);
+    await moveCaret(io, start, marker.x, marker.y);
     await waitFor(s => sameTarget(s) && s.x === marker.x && s.y === marker.y);
   }
   await io.right();
@@ -57,7 +79,7 @@ async function removeImage(io, target) {
   if (start.y === marker.y && current !== undefined) {
     const offset = start.x >= marker.end ? width(original) - width(current) : 0;
     const x = Math.max(2, start.x - offset);
-    if (x !== after.x) await io.click(x, start.y).catch(() => {});
+    if (x !== after.x) await moveCaret(io, after, x, start.y).catch(() => {});
   } else if (original === current && start.y !== after.y) {
     await io.click(start.x, start.y).catch(() => {});
   }

@@ -7,9 +7,9 @@ import { untilAbort } from '../utils/request-deadline.mjs'
 import { transcriptKey, transcriptGroups, pageGroup, loadTranscript, loadGroup, storeTranscript } from '../utils/transcript-cache.mjs'
 import { pageHidden } from '../utils/page-visibility.mjs'
 
-const props = defineProps({ session: { type: Object, required: true }, archival: Boolean, terminal: Object,
+const props = defineProps({ session: { type: Object, required: true }, archival: Boolean, terminal: Object, active: { type: Boolean, default: true },
   online: { type: Boolean, default: true }, positions: Map })
-const emit = defineEmits(['read'])
+const emit = defineEmits(['read', 'close', 'live-match'])
 // The parent keys this component by thread. Disk state and responses belong to that mount alone.
 const key = transcriptKey(props.session)
 const pane = ref(null), head = shallowRef(null), pages = shallowRef([]), backfill = shallowRef(null)
@@ -24,6 +24,9 @@ const groupIndex = computed(() => section.value === null ? groups.value.length -
 const visible = computed(() => groups.value.length ? pages.value.filter(p => pageGroup(p) === groups.value[groupIndex.value]) : pages.value)
 const query = ref(''), field = ref(null), total = ref(0), index = ref(0), searching = ref(false)
 const match = shallowRef(null), incomplete = ref(false)
+const onTerminal = computed(() => Boolean(match.value?.revealed))
+watch(onTerminal, value => emit('live-match', value))
+const hasPages = computed(() => pages.value.length > 0)
 let results = [], sequence = 0, debounce
 async function locate(number, token = ++sequence) {
   if (!total.value) return
@@ -41,7 +44,7 @@ async function locate(number, token = ++sequence) {
   const offset = findMatches(text, searchPattern(query.value), index.value - base)
   if (offset < 0) return
   if (page.start === -1) {
-    match.value = { start: -1, offset, prefix: text.slice(Math.max(0, offset - 55), offset),
+    match.value = { start: -1, offset, revealed: page.reveal(offset, query.value.length), prefix: text.slice(Math.max(0, offset - 55), offset),
       hit: text.slice(offset, offset + query.value.length), suffix: text.slice(offset + query.value.length, offset + query.value.length + 55) }
     return
   }
@@ -53,8 +56,8 @@ async function search(token, previous) {
   const pattern = searchPattern(query.value)
   const rows = []
   let count = 0, loaded, group, selected
-  const live = props.terminal?.bufferText?.()
-  const sources = live ? [...pages.value, { start: -1, text: live }] : pages.value
+  const live = props.terminal?.page()
+  const sources = live?.text ? [...pages.value, live] : pages.value
   for (const page of sources) {
     if (page.text === undefined && group !== pageGroup(page)) {
       group = pageGroup(page)
@@ -86,13 +89,33 @@ watch([query, pages, () => props.terminal], ([value], [old]) => {
   if (value) debounce = setTimeout(() => search(token, match.value), 140)
 })
 function shortcut(e) {
-  if (e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey ||
+  if (props.terminal || e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey ||
       (!props.archival && document.querySelector('.modal-overlay'))) return
   e.preventDefault()
   field.value?.focus()
   field.value?.select()
 }
 window.addEventListener('keydown', shortcut)
+async function open(find) {
+  await nextTick()
+  if (stopped || !props.active) return
+  if (find) { field.value?.focus(); field.value?.select() }
+  else pane.value?.focus({ preventScroll: true })
+  if (pane.value) pane.value.scrollTop = follow.value ? pane.value.scrollHeight : props.positions?.get(key)?.top || 0
+  const activity = props.session.activity
+  if (!verified.value || activity?.busy || activity?.contentRevision && head.value?.contentRevision !== activity.contentRevision) void refresh()
+}
+function close() {
+  remember()
+  query.value = ''
+  match.value = null
+}
+function continueToTerminal(event) {
+  if (props.terminal && !query.value && event.deltaY > 0 && latest()) {
+    event.preventDefault()
+    emit('close')
+  }
+}
 function latest() {
   const el = pane.value
   return el && el.scrollHeight - el.scrollTop - el.clientHeight <= 2 && groupIndex.value >= groups.value.length - 1
@@ -103,7 +126,7 @@ function scrolled() {
   if (follow.value) emit('read')
 }
 function remember() {
-  if (head.value && pane.value) props.positions?.set(key, { top: pane.value.scrollTop, follow: follow.value, section: section.value })
+  if (props.active && head.value && pane.value) props.positions?.set(key, { top: pane.value.scrollTop, follow: follow.value, section: section.value })
 }
 async function bottom() {
   query.value = ''
@@ -226,7 +249,7 @@ function syncOlder(token) {
   }).finally(() => { if (backfill.value === job) backfill.value = null })
 }
 function scheduleRetry() {
-  if (props.archival && !stopped) { clearTimeout(retryTimer); retryTimer = setTimeout(() => refresh(), 5000) }
+  if ((props.archival || props.terminal && props.active) && !stopped) { clearTimeout(retryTimer); retryTimer = setTimeout(() => refresh(), 5000) }
 }
 async function refresh(fresh = false, reset = false) {
   await restore
@@ -262,13 +285,17 @@ const restore = loadTranscript(key, saved?.section).then(async cached => {
   if (pane.value) pane.value.scrollTop = follow.value ? pane.value.scrollHeight : saved.top
 }).catch(() => {})
 onMounted(() => {
-  if (props.archival) void refresh()
+  if (props.archival || props.terminal) void refresh()
 })
 watch(() => props.online, online => {
   if (online) void refresh()
   else { controller?.abort(); olderController?.abort(); verified.value = false }
 })
-function resume() { if (props.archival && !pageHidden()) void refresh() }
+// The terminal owns live output. Sync the saved text on completion and on
+// opening search, without polling or rendering another copy of the screen.
+watch(() => props.session.activity?.completed, () => { if (props.terminal) void refresh(true) })
+watch(() => props.session.activity?.contentRevision, () => { if (props.terminal && props.active) void refresh() })
+function resume() { if ((props.archival || props.terminal) && !pageHidden()) void refresh() }
 window.addEventListener('online', resume)
 document.addEventListener('visibilitychange', resume)
 onBeforeUnmount(() => {
@@ -277,10 +304,11 @@ onBeforeUnmount(() => {
   remember(); stopped = true; revision++; controller?.abort(); olderController?.abort(); clearTimeout(retryTimer)
   window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume)
 })
-defineExpose({ refresh, bottom, hasRead, head })
+defineExpose({ refresh, bottom, hasRead, head, open, close, hasPages })
 </script>
 
 <template>
+  <template v-if="active">
   <div class="find">
     <input ref="field" type="search" aria-label="搜索全文" placeholder="搜索全文" v-model="query"
       @keydown.enter.prevent="!$event.isComposing && locate(index + ($event.shiftKey ? -1 : 1))"
@@ -291,15 +319,16 @@ defineExpose({ refresh, bottom, hasRead, head })
       <button type="button" aria-label="上一个匹配" :disabled="!total" @click="locate(index-1)">↑</button>
       <button type="button" aria-label="下一个匹配" :disabled="!total" @click="locate(index+1)">↓</button>
     </template>
-    <slot name="actions" v-else :model="head?.model" />
+    <button v-if="terminal" type="button" aria-label="回到终端" @click="emit('close')">回到终端</button>
   </div>
+  <template v-if="!onTerminal">
   <div class="live-hit" v-if="match?.start === -1">终端 · {{ match.prefix }}<mark>{{ match.hit }}</mark>{{ match.suffix }}</div>
   <div v-if="groups.length > 1" class="sections">
     <button type="button" :disabled="groupIndex === 0" @click="turn(groupIndex - 1)">上一段</button>
     <span>{{ groupIndex + 1 }} / {{ groups.length }}</span>
     <button type="button" :disabled="groupIndex === groups.length - 1" @click="turn(groupIndex + 1)">下一段</button>
   </div>
-  <div class="mobile-reading transcript" ref="pane" data-view="full" role="region" aria-label="会话全文" tabindex="0"
+  <div class="mobile-reading transcript" ref="pane" @wheel="continueToTerminal" data-view="full" role="region" aria-label="会话全文" tabindex="0"
     :data-content-revision="head?.contentRevision" :data-content-completed="head?.completed" @scroll.passive="scrolled">
     <p v-if="head?.before || backfill" class="hint" role="status">{{ online ? '正在载入更早的记录…' : '联网后继续载入更早的记录。' }}</p>
     <p v-if="openingGroup" class="hint" role="status">正在打开本地文字…</p>
@@ -310,13 +339,15 @@ defineExpose({ refresh, bottom, hasRead, head })
   </div>
   <button v-if="!follow" class="latest" type="button" @click="bottom">↓ 回到最新</button>
   <p v-if="notice || cacheFailed" class="hint" role="status">{{ notice || '浏览器未能保存本地副本，当前页仍可阅读。' }}</p>
+  </template>
+  </template>
 </template>
 
 <style scoped>
 .live-hit { font:14px/1.3 monospace; padding:6px 10px; background:#151e2b; color:white; overflow-wrap:anywhere; }
 .find { display:flex; align-items:center; gap:6px; background:#0b1019; padding:4px 10px; font-size:13px; color:#a8bfd8; }
 .find input { flex:1; min-width:0; border:none; outline-offset:1px; background:transparent; color:white; font:inherit; padding:7px 3px; }
-.find button, .find :slotted(button) { min-height:32px; max-width:48%; overflow:hidden; text-overflow:ellipsis; padding:6px 9px; font:inherit; color:#c6ddf5; background:#1c2b3f; border-radius:5px; border:0; cursor:pointer; white-space:nowrap; }
+.find button { min-height:32px; max-width:48%; overflow:hidden; text-overflow:ellipsis; padding:6px 9px; font:inherit; color:#c6ddf5; background:#1c2b3f; border-radius:5px; border:0; cursor:pointer; white-space:nowrap; }
 .find input::-webkit-search-cancel-button { display:none }
 .find button:disabled { opacity:.5 }
 .transcript.mobile-reading { flex:1; min-width:0; min-height:0; background:black; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; padding:8px 18px 4px 8px; touch-action:pan-x pan-y pinch-zoom; font:var(--reading-size, 15px)/1.13333333 Menlo, Monaco, Consolas, "Liberation Mono", monospace; text-spacing-trim:space-all; text-autospace:no-autospace; font-feature-settings:"chws" 0, "halt" 0; }

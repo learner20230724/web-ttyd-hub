@@ -3,6 +3,9 @@ import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue';
 import { accelerateTerminal } from '../utils/terminal-renderer.mjs';
 import { Terminal } from '@xterm/xterm';
 import { ImageAddon } from '@xterm/addon-image';
+import TranscriptReader from './TranscriptReader.vue';
+import { transcriptKey } from '../utils/transcript-cache.mjs';
+import { localScroll, terminalPage } from '../utils/terminal-history.mjs';
 import FilePicker from './FilePicker.vue';
 import ImageAttachments from './ImageAttachments.vue';
 import '@xterm/xterm/css/xterm.css';
@@ -15,33 +18,80 @@ import { pageOwnsPaste } from '../utils/page-paste.mjs';
 import { loadContent, peekContent, saveContent } from '../utils/session-content.mjs';
 import { terminalCache, validSnapshot, applyTerminalDelta, encodeTerminalBytes, decodeTerminalBytes } from '../utils/terminal-cache.mjs';
 
-const props = defineProps({ embedded: Boolean })
+const props = defineProps({ full: Boolean, mobile: Boolean, positions: Map, visible: Boolean, fontSize: Number })
 const store = useSessionStore();
-const emit = defineEmits(['create', 'compose-files']);
+const emit = defineEmits(['create', 'compose-files', 'ready', 'offline']);
 const currentSession = computed(() => store.sessions.find(s => s.name === store.current));
 const runningName = computed(() => currentSession.value?.status === 'running' ? currentSession.value.name : null);
 // Windows workers own their ConPTY renderer; the native stream below uses tmux.
 const nativeName = computed(() => store.platform && store.platform !== 'win32' ? runningName.value : null);
-const nativeKey = computed(() => nativeName.value ? JSON.stringify([nativeName.value, currentSession.value.createdAt || '', currentSession.value.codexThreadId || currentSession.value.resumeThreadId || '']) : null);
+const nativeKey = computed(() => nativeName.value ? JSON.stringify([nativeName.value, currentSession.value.createdAt || '']) : null);
 const windowsSrc = computed(() => store.platform === 'win32' && runningName.value && !store.cachedSnapshot
   ? hubUrl(`/terminal/${encodeURIComponent(runningName.value)}`) : null);
 const host = ref(null);
-// Read the already rendered terminal on demand. Never send search keystrokes
-// or scrolling instructions to the process, or save transient menus to disk.
-function bufferText() {
-  const buffer = host.value?.terminal?.buffer.active;
-  if (!buffer) return '';
-  const lines = [];
-  for (let n = 0; n < buffer.length; n++) {
-    const line = buffer.getLine(n);
-    if (line?.isWrapped && lines.length) lines[lines.length - 1] += line.translateToString(true);
-    else if (line) lines.push(line.translateToString(true));
-  }
-  return lines.join('\n');
+const windowsFrame = ref(null);
+const history = ref(null), browsing = ref(false), liveMatch = ref(false);
+const terminal = () => host.value?.terminal || windowsFrame.value?.contentWindow?.term;
+const source = { page: () => terminalPage(terminal()) };
+const local = () => props.full && !browsing.value;
+const keys = [
+  ['Esc', '\x1b'], ['Tab', '\t'], ['←', 'D'], ['↑', 'A'], ['↓', 'B'], ['→', 'C'],
+  ['⇧←', '\x1b[1;2D'], ['^C', '\x03'], ['回车', '\r']
+];
+function press(data) {
+  const term = terminal();
+  if (!term || term.options.disableStdin || browsing.value) return;
+  term.focus();
+  term.input(/^[ABCD]$/.test(data) ? '\x1b' + (term.modes.applicationCursorKeysMode ? 'O' : '[') + data : data, true);
 }
-defineExpose({ bufferText });
+function focus() {
+  if (browsing.value) {
+    history.value?.close();
+    browsing.value = liveMatch.value = false;
+    terminal()?.clearSelection();
+    terminal()?.scrollToBottom();
+    // Vue removes inert from the terminal on its next DOM update.
+    nextTick(() => { terminal()?.focus(); store.markRead(); });
+    return;
+  }
+  terminal()?.focus();
+  store.markRead();
+}
+function openHistory(find = true) {
+  if (!props.full || !history.value) return;
+  browsing.value = true;
+  terminal()?.blur();
+  history.value.open(find);
+}
+function earlier() {
+  if (!browsing.value && history.value?.hasPages) openHistory(false);
+}
+function shortcut(event) {
+  if (!props.full || !props.visible || document.querySelector('.modal-overlay') || event.isComposing) return;
+  if (event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey) && !event.altKey) {
+    event.preventDefault(); event.stopImmediatePropagation(); openHistory();
+  } else if (browsing.value && event.key === 'Escape') {
+    event.preventDefault(); event.stopImmediatePropagation(); focus();
+  }
+}
+window.addEventListener('keydown', shortcut, true);
+watch(() => props.full, focus, { flush: 'post' });
+watch(() => props.fontSize, size => {
+  const term = terminal();
+  if (term) {
+    term.options.fontSize = size;
+    windowsFrame.value?.contentWindow?.resize?.();
+    if (!browsing.value) term.focus();
+  }
+});
+watch(() => props.visible, visible => { if (visible && !browsing.value) store.markRead(); });
+watch([runningName, () => currentSession.value?.createdAt], () => { browsing.value = liveMatch.value = false; });
+watch(() => currentSession.value?.codexThreadId, (id, previous) => {
+  if (id !== previous && browsing.value) focus();
+});
+defineExpose({ focus });
 const imagePicker = ref(null), attachments = ref([]), imageUploading = ref(false), attaching = ref(false), imageError = ref('');
-const canAttach = computed(() => currentSession.value?.shell === 'codex' || currentSession.value?.activity?.detected);
+const canAttach = computed(() => currentSession.value?.shell === 'codex' || currentSession.value?.activity?.detected || Boolean(currentSession.value?.codexThreadId));
 watch(() => draftKey(currentSession.value), () => { attachments.value = []; imageError.value = ''; imageUploading.value = false; });
 // Upload completion is the only intermediate step; paste/file selection already
 // expresses the intention to attach. Never auto-retry an uncertain terminal write.
@@ -67,16 +117,23 @@ function pasteDocuments(documents, images) {
   return false;
 }
 const connection = ref('');
-const windowsReady = ref(false);
 let nativeReadGuard = () => false;
-const releaseReadGuard = props.embedded ? () => {} : store.setReadGuard(selected => store.platform === 'win32'
+const releaseReadGuard = store.setReadGuard(selected => store.platform === 'win32'
   ? false // An iframe load cannot prove which completion reached its renderer.
   : nativeReadGuard(selected));
-watch(windowsSrc, () => { windowsReady.value = false; });
+let stopWindowsScroll;
+watch(windowsSrc, () => stopWindowsScroll?.());
 function windowsLoaded(event) {
-  windowsReady.value = true;
   store.markRead();
   const frame = event.currentTarget, identity = draftKey(currentSession.value);
+  const term = frame.contentWindow?.term;
+  if (term) {
+    term.options.fontSize = props.fontSize;
+    frame.contentWindow.resize?.();
+    frame.contentWindow.addEventListener('keydown', shortcut, true);
+    stopWindowsScroll = localScroll(frame.contentDocument.body, term, local, earlier);
+    term.focus();
+  }
   frame.contentDocument?.addEventListener('paste', event => {
     if (frame.isConnected && canAttach.value && !store.cachedSnapshot && draftKey(currentSession.value) === identity) {
       imagePicker.value?.paste(event);
@@ -91,12 +148,14 @@ watch(nativeKey, async key => {
   dispose();
   nativeReadGuard = () => false;
   if (!key) return;
-  const [name, createdAt, codexThreadId] = JSON.parse(key), session = { name, createdAt, codexThreadId };
+  const [name, createdAt] = JSON.parse(key);
+  // A newly discovered thread changes the disk key, not the running pane.
+  const session = { name, createdAt, codexThreadId: currentSession.value.codexThreadId || currentSession.value.resumeThreadId };
   await nextTick();
   if (version !== revision || !host.value) return;
   const element = host.value;
   const term = new Terminal({
-    cursorBlink: false, fontSize: 15, scrollback: 20000,
+    cursorBlink: false, fontSize: props.fontSize, scrollback: 20000,
     fontFamily: 'Menlo, Monaco, Consolas, "Liberation Mono", monospace',
     theme: { background: '#000000', foreground: '#ffffff' },
     scrollOnUserInput: true, smoothScrollDuration: 0, disableStdin: true,
@@ -118,7 +177,7 @@ watch(nativeKey, async key => {
   let renderedCompleted = null, renderedContentRevision = null, renderedSnapshot = false;
   const renderQueue = [];
   const confirmedSession = () => !store.cachedSnapshot && nativeKey.value === key;
-  nativeReadGuard = selected => !stopped && ready && renderedSnapshot && confirmedSession() &&
+  nativeReadGuard = selected => props.visible && !browsing.value && !stopped && ready && renderedSnapshot && confirmedSession() &&
     selected.name === name && (selected.createdAt || '') === createdAt &&
     selected.activity?.completed === renderedCompleted &&
     (!selected.activity?.contentRevision || selected.activity.contentRevision === renderedContentRevision) &&
@@ -133,6 +192,12 @@ watch(nativeKey, async key => {
   const scheduleCache = () => {
     if (!cacheTimer) cacheTimer = setTimeout(persistCache, 1200);
   };
+  const stopThreadWatch = watch(() => currentSession.value?.codexThreadId, id => {
+    if (nativeKey.value === key && id) {
+      session.codexThreadId = id;
+      scheduleCache();
+    }
+  });
   const forceReconnect = (socket = ws) => {
     if (!socket || stopped || socket !== ws) return;
     // A blackholed connection may never finish the WebSocket close handshake.
@@ -199,7 +264,7 @@ watch(nativeKey, async key => {
     wheelFrame = wheelSteps = wheelDirection = wheelDistance = 0;
   }
   function ownsWheel() {
-    return ready && confirmedSession() && canAttach.value &&
+    return !props.full && ready && confirmedSession() && canAttach.value &&
       term.buffer.active.type === 'alternate' && term.modes.mouseTrackingMode === 'none';
   }
   function flushWheel() {
@@ -233,6 +298,7 @@ watch(nativeKey, async key => {
     if (start) flushWheel();
     else if (wheelSteps && !wheelFrame) wheelFrame = requestAnimationFrame(flushWheel);
   }
+  const stopLocalScroll = localScroll(element, term, local, earlier);
   element.addEventListener('wheel', codexWheel, { capture: true, passive: false });
   // Preserve application mouse protocols and normal scrollback. In an
   // unrelated fullscreen program without mouse mode, never inject arrow keys.
@@ -249,7 +315,7 @@ watch(nativeKey, async key => {
     return true;
   });
   const paste = event => {
-    if (!ready || !confirmedSession()) return;
+    if (browsing.value || !ready || !confirmedSession()) return;
     if (canAttach.value && imagePicker.value?.paste(event)) { term.focus(); return; }
     const text = event.clipboardData?.getData('text/plain');
     if (text === undefined) return;
@@ -261,7 +327,7 @@ watch(nativeKey, async key => {
     if (!element.contains(event.target) && canAttach.value && pageOwnsPaste(event)) paste(event);
   };
   element.addEventListener('paste', paste, true);
-  if (!props.embedded) window.addEventListener('paste', pasteFromPage);
+  window.addEventListener('paste', pasteFromPage);
   const observer = new ResizeObserver(measure);
   observer.observe(element);
   // Font loading, zoom and display changes can alter the cell size even when
@@ -298,6 +364,7 @@ watch(nativeKey, async key => {
             }
             ready = true; attempt = 0; connection.value = '';
             term.options.disableStdin = false;
+            if (!renderedSnapshot && !browsing.value && confirmedSession()) emit('ready', term);
             renderedSnapshot = true; renderedCompleted = message.completed; renderedContentRevision = message.contentRevision;
           }
           done();
@@ -331,7 +398,16 @@ watch(nativeKey, async key => {
     clearTimeout(checkpointTimer); clearTimeout(snapshotDeadline); checkpointPending = false;
     ready = false; initializedSocket = false; term.options.disableStdin = true;
     connection.value = attempt ? '连接已断开，正在重连…' : '正在连接终端…';
-    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${hubUrl(`/ws/terminal/${encodeURIComponent(name)}`)}`);
+    let socket;
+    try {
+      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${hubUrl(`/ws/terminal/${encodeURIComponent(name)}`)}`);
+    } catch {
+      emit('offline');
+      connection.value = '终端连接不可用，正在重试…';
+      if (!attempt && !cacheState && props.full) openHistory(false);
+      timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000));
+      return;
+    }
     socket.binaryType = 'arraybuffer';
     ws = socket;
     clearTimeout(snapshotDeadline);
@@ -387,6 +463,7 @@ watch(nativeKey, async key => {
     };
     socket.onclose = () => {
       if (stopped || socket !== ws) return;
+      emit('offline');
       clearTimeout(initialTimer);
       resetWheel(); ready = false; term.options.disableStdin = true;
       connection.value = '连接已断开，正在重连…';
@@ -403,7 +480,7 @@ watch(nativeKey, async key => {
   const resumeTerminal = () => { if (!document.hidden && ws && (!ready || checkpointPending)) forceReconnect(); else refreshRead(); };
   window.addEventListener('focus', resumeTerminal); window.addEventListener('online', resumeTerminal);
   document.addEventListener('visibilitychange', resumeTerminal);
-  term.focus();
+  if (!browsing.value) term.focus();
   window.addEventListener('pagehide', persistCache);
   dispose = () => {
     persistCache(); window.removeEventListener('pagehide', persistCache);
@@ -411,7 +488,7 @@ watch(nativeKey, async key => {
     window.removeEventListener('focus', resumeTerminal); window.removeEventListener('online', resumeTerminal);
     document.removeEventListener('visibilitychange', resumeTerminal);
     stopNetworkWatch();
-    stopCompletionWatch();
+    stopCompletionWatch(); stopThreadWatch(); stopLocalScroll();
     resetWheel(); stopped = true; clearTimeout(timer); clearTimeout(initialTimer); observer.disconnect();
     element.removeEventListener('wheel', codexWheel, true);
     element.removeEventListener('paste', paste, true);
@@ -419,20 +496,31 @@ watch(nativeKey, async key => {
     ws?.close(); term.dispose(); delete element.terminal; delete element.imageAddon;
   };
 }, { immediate: true });
-onBeforeUnmount(() => { revision++; dispose(); releaseReadGuard(); });
+onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); stopWindowsScroll?.(); revision++; dispose(); releaseReadGuard(); });
 </script>
 
 <template>
   <div class="terminal-area">
-    <div v-if="!embedded && runningName && canAttach" class="terminal-images">
-      <FilePicker :key="'files' + draftKey(currentSession)" :session="currentSession" :disabled="store.cachedSnapshot || attaching || imageUploading" @select="emit('compose-files', $event)" />
-      <ImageAttachments ref="imagePicker" :key="draftKey(currentSession)" v-model="attachments" :session="currentSession" :paste-documents="pasteDocuments" :attach-uploaded="attachImages" :disabled="store.cachedSnapshot || attaching" @busy="imageUploading = $event" @error="imageError = $event" />
+    <div v-if="runningName && canAttach" :inert="browsing" class="terminal-images">
+      <span class="session-name">{{ currentSession.displayName || runningName }}</span>
+      <button v-if="full" type="button" class="history-search" title="搜索终端和保存的记录 (Ctrl+F)" @click="openHistory()">搜索全文</button>
+      <FilePicker :compact="mobile" :key="'files' + draftKey(currentSession)" :session="currentSession" :disabled="store.cachedSnapshot || attaching || imageUploading" @select="emit('compose-files', $event)" />
+      <ImageAttachments :compact="mobile" ref="imagePicker" :key="draftKey(currentSession)" v-model="attachments" :session="currentSession" :paste-documents="pasteDocuments" :attach-uploaded="attachImages" :disabled="store.cachedSnapshot || attaching" @busy="imageUploading = $event" @error="imageError = $event" />
       <button v-if="attachments.length && imageError" type="button" :disabled="imageUploading || attaching" @click="attachImages">{{ attaching ? '加入中…' : '加入终端输入区' }}</button>
       <p v-if="imageError" role="alert">{{ imageError }}</p>
     </div>
-    <iframe v-if="windowsSrc" :key="draftKey(currentSession)" :src="windowsSrc" class="windows-terminal" title="交互终端 / Interactive terminal" @load="windowsLoaded"></iframe>
-    <div v-else-if="nativeName" ref="host" class="terminal-host" aria-label="交互终端 / Interactive terminal"></div>
+    <iframe v-if="windowsSrc" ref="windowsFrame" :inert="browsing" :key="currentSession.createdAt" :src="windowsSrc" class="windows-terminal" title="交互终端 / Interactive terminal" @load="windowsLoaded"></iframe>
+    <div v-else-if="nativeName" ref="host" :inert="browsing" class="terminal-host" :data-view="full ? 'full' : 'terminal'" aria-label="交互终端 / Interactive terminal"></div>
     <div v-if="nativeName && connection" class="connection-status" role="status">{{ connection }}</div>
+    <div v-if="mobile && runningName" :inert="browsing" class="terminal-keys" role="group" aria-label="终端按键">
+      <button v-for="[label,data] in keys" :key="label" type="button" :disabled="!!connection || store.cachedSnapshot"
+        @mousedown.prevent @click="press(data)">{{ label }}</button>
+    </div>
+    <div v-if="full && runningName" v-show="browsing" class="history" :class="{ 'live-match': liveMatch }"
+      :style="{ '--reading-size': fontSize + 'px' }">
+      <TranscriptReader ref="history" :key="transcriptKey(currentSession)" :session="currentSession" :terminal="source"
+        :active="browsing" :online="!store.cachedSnapshot" :positions="positions" @live-match="liveMatch = $event" @close="focus" />
+    </div>
     <div v-if="!runningName" class="welcome__container">
       <div class="welcome__content">
         <div class="logo-text">TTYd Hub</div>
@@ -452,7 +540,14 @@ onBeforeUnmount(() => { revision++; dispose(); releaseReadGuard(); });
 <style scoped>
 .terminal-images { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; flex-shrink:0; background:#131c2a; padding:6px 12px; }
 .terminal-images :deep(.image-attachments) { margin-bottom:0; }
-.terminal-images > button { color:white; background:#2563eb; padding:8px; border:0; border-radius:6px; margin-top:8px; }
+.terminal-images > button:not(.history-search) { color:white; background:#2563eb; padding:8px; border:0; border-radius:6px; margin-top:8px; }
+.session-name { flex:1; min-width:0; color:#c8d4e3; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.history-search { cursor:pointer; border:0; background:transparent; color:#b8dafa; font-size:14px; padding:6px; }
+.terminal-keys { display:flex; gap:2px; background:#101924; padding:3px 3px max(3px,env(safe-area-inset-bottom)); }
+.terminal-keys button { flex:1; min-width:0; min-height:40px; padding:0; color:#dbeafe; font-size:14px; border:0; border-radius:4px; background:#203047; }
+.terminal-keys button:active { background:#31587f; }
+.history { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; background:#000; }
+.history.live-match { background:transparent; }
 .terminal-images p { color:#fda4af; font-size:13px; margin-top:6px; }
 .terminal-area { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction:column; overflow: hidden; background: #000; position: relative; }
 .terminal-host { width: 100%; flex:1; height:0; min-width: 0; padding: 8px 4px 4px 8px; box-sizing: border-box; overflow: hidden; }
@@ -468,7 +563,7 @@ onBeforeUnmount(() => { revision++; dispose(); releaseReadGuard(); });
   font-feature-settings: "chws" 0, "halt" 0;
 }
 .windows-terminal { width: 100%; flex:1; min-height:0; border: 0; }
-.connection-status { position: absolute; right: 12px; top: 8px; z-index: 1; background: var(--bg-secondary); color: var(--text-secondary); border-radius: 6px; padding: 6px 10px; font-size: 12px; pointer-events: none; }
+.connection-status { position: absolute; right: 12px; top: 52px; z-index: 1; background: var(--bg-secondary); color: var(--text-secondary); border-radius: 6px; padding: 6px 10px; font-size: 12px; pointer-events: none; }
 
 .welcome__container {
   flex: 1;

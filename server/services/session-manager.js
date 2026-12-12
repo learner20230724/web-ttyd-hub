@@ -138,7 +138,9 @@ class SessionManager extends EventEmitter {
     // Interactive startup loads the same rc files (including proxy exports) as a
     // normal terminal before Codex starts. Attaching never executes it again.
     // Pass paths as positional arguments, and leave a usable shell after Codex exits.
-    const args = ['-c', 'tui.terminal_title=["thread-id"]', ...require('./codex-launch').codexArgs(resumeThreadId)];
+    // Keep Codex's own rendered lines in tmux and xterm scrollback. This only
+    // applies at launch, never when attaching to an existing pane.
+    const args = ['-c', 'tui.terminal_title=["thread-id"]', '--no-alt-screen', ...require('./codex-launch').codexArgs(resumeThreadId)];
     return [shell.path, '-ic', 'codex_bin="$1"; login_shell="$2"; shift 2; "$codex_bin" "$@"; exec "$login_shell" -l', 'hub-codex', codex, shell.path, ...args];
   }
 
@@ -428,6 +430,7 @@ class SessionManager extends EventEmitter {
         const point = `\x1b[<0;${x+1};${y+1}`;
         return tm('send-keys', '-t', target, '-l', point+'M'+point+'m');
       },
+      fromHome: steps => tm('send-keys', '-t', target, 'Home', ...Array(steps).fill('Right')),
       right: () => tm('send-keys', '-t', target, 'Right'),
       backspace: (x, y) => tm('if-shell', '-F', '-t', target,
         `#{&&:#{==:#{cursor_x},${x}},#{==:#{cursor_y},${y}}}`, `send-keys -t ${target} BSpace`),

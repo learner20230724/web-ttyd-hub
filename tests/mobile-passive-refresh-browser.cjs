@@ -9,7 +9,7 @@ const { chromium } = require('playwright');
   const session = { name: 'passive', createdAt: 'fixture', displayName: '自动读取测试', status: 'running', shell: 'codex',
     activity: { detected: true, available: true, phase: 'completed', busy: false, completed: 'same-turn' } };
   app.get('/api/sessions', (_req, res) => res.json({ sessions: [session] }));
-  app.get('/api/sessions/shells', (_req, res) => res.json({ shells: [] }));
+  app.get('/api/sessions/shells', (_req, res) => res.json({ platform: 'linux', shells: [] }));
   app.get('/api/sessions/:name/questions', (_req, res) => res.json({ supported: false, requests: [] }));
   app.post('/api/sessions/:name/input', (_req, res) => { inputs++; res.sendStatus(405); });
   app.post('/api/sessions/sync', (_req, res) => res.sendStatus(405));
@@ -22,6 +22,8 @@ const { chromium } = require('playwright');
   });
   app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../server/public')));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  server.on('upgrade', (request, socket) => { if (request.url === '/ws') socket.destroy(); });
+  const terminals = require('./synthetic-terminal.cjs')(server, { sessions: new Map([[session.name, session]]) });
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   try {
     const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
@@ -43,7 +45,7 @@ const { chromium } = require('playwright');
     const full = page.getByRole('button', { name: '显示执行过程', exact: true });
     for (let i = 0; i < 3; i++) {
       await full.tap(); assert.equal(await full.getAttribute('aria-pressed'), 'true');
-      assert.equal(await page.locator('.mobile-reading').getAttribute('data-view'), 'full');
+      assert.equal(await page.locator('.terminal-host').getAttribute('data-view'), 'full');
       await answer.tap();
       await page.getByText('FINAL_WITHOUT_NEW_INPUT', { exact: true }).waitFor({ timeout: 1000 });
       await page.waitForTimeout(1000);
@@ -52,10 +54,10 @@ const { chromium } = require('playwright');
     }
     const before = reads; await answer.tap();
     await page.waitForTimeout(300); assert(reads > before, 'Tapping the active view rechecks it without terminal input');
-    await full.tap(); await page.getByText('FULL_EXECUTION_LOG', { exact: true }).waitFor();
+    await full.tap(); await page.locator('.history-search').tap(); await page.getByText('FULL_EXECUTION_LOG', { exact: true }).waitFor();
     const boxes = await Promise.all([answer, full].map(x => x.boundingBox()));
     assert(boxes.every(x => x.x >= 0 && x.x + x.width <= 360));
     assert.equal(inputs, 0); assert.deepEqual(errors, []);
     console.log('PASS lost timer recovers without input; stable completion catches up; rapid and repeated view taps work at 360px');
-  } finally { await browser.close(); server.closeAllConnections(); await new Promise(r => server.close(r)); }
+  } finally { await browser.close(); terminals.close(); server.closeAllConnections(); await new Promise(r => server.close(r)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

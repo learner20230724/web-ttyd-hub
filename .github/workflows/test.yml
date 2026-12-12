@@ -37,7 +37,11 @@ jobs:
         run: node tests/mobile-command-integration.cjs
       - run: npx playwright install --with-deps chromium
       - if: runner.os == 'Linux'
+        run: node tests/mobile-command-integration.cjs --browser
+      - if: runner.os == 'Linux'
         run: node tests/images-codex-integration.cjs
+      - if: runner.os == 'Linux'
+        run: node tests/images-codex-integration.cjs --inline
       - if: runner.os == 'Linux'
         run: node tests/images-codex-integration.cjs --files
       - if: runner.os == 'Linux'

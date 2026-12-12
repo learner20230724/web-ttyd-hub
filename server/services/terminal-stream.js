@@ -125,7 +125,8 @@ class TerminalStream {
     const commands = [`refresh-client -C ${this.size.cols},${this.size.rows}`,
       `set-option -w -t ${target} window-size smallest`];
     // Current Codex versions ignore fullscreen wheel reports while tmux mouse is off.
-    if (session.shell === 'codex' || session.activity?.detected) commands.push(`set-option -t ${target} mouse on`);
+    this.codex = session.shell === 'codex' || session.activity?.detected;
+    if (this.codex) commands.push(`set-option -t ${target} mouse on`);
     await this.command(commands);
     await this.snapshot();
   }
@@ -277,7 +278,11 @@ class TerminalStream {
     if (this.inputBytes > 1024 * 1024) return this.close(1009, 'Too much pending input');
     this.inputQueue = this.inputQueue.then(async () => {
       const commands = [];
-      if (msg.type === 'paste') {
+      // Mark a single IME commit as a complete text block. Otherwise Codex's
+      // paste detector can absorb the next Enter as another line of the draft.
+      const textBlock = this.codex && msg.type === 'input' && msg.data.length > 1 &&
+        !/[\x00-\x1f\x7f]/.test(msg.data);
+      if (msg.type === 'paste' || textBlock) {
         for (let i = 0; i < bytes.length; i += 2048) {
           commands.push(`set-buffer ${i ? '-a ' : ''}-b ${this.pasteBuffer} -- ${quoteBytes(bytes.subarray(i, i + 2048))}`);
         }

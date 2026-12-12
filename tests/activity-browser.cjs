@@ -25,6 +25,7 @@ app.get('/api/sessions/:name/mobile', (req, res) => contentResponse(req, res, { 
 app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../server/public')));
 (async () => {
   const server = app.listen(0, '127.0.0.1'); const wss = setupWebSocket(server, manager); await once(server, 'listening');
+  const terminals = require('./synthetic-terminal.cjs')(server, { sessions: new Map(sessions.map(s => [s.name, s])) });
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
   const output = path.join(__dirname, '../output/playwright'); fs.mkdirSync(output, { recursive: true });
   try {
@@ -117,9 +118,10 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
       assert.equal(await page.locator('.working-badge').textContent(), '1', 'Changes to the selected session do not affect the count of other workers');
       if (width === 412) await page.screenshot({ path: path.join(output, 'status-waiting-412.png') });
       await page.getByRole('button', { name: '进入实时终端' }).tap();
-      await page.locator('.mobile-navigation').waitFor();
-      assert.equal(await page.getByLabel('消息输入').inputValue(), '保留这条尚未发送的中文草稿');
+      await page.locator('.terminal-keys').waitFor();
+      assert.equal(await page.getByLabel('消息输入').count(), 0);
       await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
+      assert.equal(await page.getByLabel('消息输入').inputValue(), '保留这条尚未发送的中文草稿');
       await page.getByRole('button', { name: '方向键与回车', exact: true }).tap();
       await transition('error'); await page.locator('.status-guidance.error').waitFor();
       assert.equal(await page.locator('.mobile-session-header .unread').count(), 0);
@@ -147,11 +149,12 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
       assert.equal(await page.locator('.mobile-session-header .unread, .mobile-session-header .busy').count(), 0, 'Visible replies never imply a reliable task outcome');
       await page.screenshot({ path: path.join(output, `status-unknown-${width}.png`) });
       await page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await page.locator('.mobile-output').waitFor();
-      await compactTitle();
+      await page.locator('.terminal-host').waitFor();
+      assert((await page.locator('.terminal-images').boundingBox()).height < 52);
       assert.equal(await page.locator('.status-guidance').count(), 0, 'Full view also stays compact');
-      assert.equal(await page.getByLabel('消息输入').inputValue(), '保留这条尚未发送的中文草稿');
+      assert.equal(await page.getByLabel('消息输入').count(), 0);
       await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
+      assert.equal(await page.getByLabel('消息输入').inputValue(), '保留这条尚未发送的中文草稿');
       transcript[1] = originalProgress; version++;
       await transition('thinking'); await page.locator('.mobile-session-header .activity-badge.busy').waitFor();
       failing = true;
@@ -225,5 +228,5 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
     await page.locator('.sidebar').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     await page.screenshot({ path: path.join(output, 'ttyd-status-preview.png') });
     await context.close();
-  } finally { await browser.close(); for (const ws of wss.clients) ws.terminate(); wss.close(); server.closeAllConnections(); await new Promise(r => server.close(r)); }
+  } finally { await browser.close(); for (const ws of wss.clients) ws.terminate(); wss.close(); terminals.close(); server.closeAllConnections(); await new Promise(r => server.close(r)); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

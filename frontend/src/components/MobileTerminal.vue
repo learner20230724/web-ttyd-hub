@@ -5,7 +5,7 @@ import { pageOwnsPaste } from '../utils/page-paste.mjs'
 import { draftKey, loadDrafts, persistDrafts } from '../utils/session-drafts.mjs'
 import { hubUrl } from '../utils/base.mjs'
 
-import { defineAsyncComponent, ref, shallowRef, markRaw, computed, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, markRaw, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { contentKey, peekContent, loadContent, fetchContent } from '../utils/session-content.mjs'
 import { untilAbort } from '../utils/request-deadline.mjs'
 import { inputKind, receiptCandidates, reconcileInputs } from '../utils/input-receipts.mjs'
@@ -23,7 +23,7 @@ import PendingMessages from './PendingMessages.vue'
 import TranscriptReader from './TranscriptReader.vue'
 import { transcriptKey } from '../utils/transcript-cache.mjs'
 const emit = defineEmits(['show-execution', 'show-terminal'])
-const props = defineProps({ desktop: Boolean, positions: { type: Map, required: true }, navigationOpen: Boolean, showExecution: Boolean, liveScreen: Boolean, suspended: Boolean, refreshTrigger: Number, readingVisible: { type: Boolean, default: true }, fontSize: { type: Number, default: 16 } })
+const props = defineProps({ desktop: Boolean, positions: { type: Map, required: true }, navigationOpen: Boolean, showExecution: Boolean, suspended: Boolean, refreshTrigger: Number, readingVisible: { type: Boolean, default: true }, fontSize: { type: Number, default: 16 } })
 const store = useSessionStore()
 const session = computed(() => store.sessions.find(s => s.name === store.current))
 const status = computed(() => session.value ? store.activityStatus(session.value) : null)
@@ -55,17 +55,9 @@ const content = shallowRef({}), error = ref(''), draft = ref(''), sending = ref(
 const answerStartedAt = ref(Date.now())
 const codex = computed(() => session.value?.shell === 'codex' || session.value?.activity?.detected || Boolean(session.value?.codexThreadId))
 const codexAnswer = computed(() => !props.showExecution && codex.value)
-const showTranscript = computed(() => props.showExecution && !props.liveScreen && codex.value)
-const readerView = computed(() => props.liveScreen ? 'screen' : props.showExecution ? 'full' : 'answer')
+const showTranscript = computed(() => props.showExecution && codex.value && session.value?.status === 'stopped')
+const readerView = computed(() => props.showExecution ? 'full' : 'answer')
 const transcript = ref(null)
-const TerminalView = defineAsyncComponent(() => import('./TerminalView.vue'))
-const interactive = ref(false), controls = ref(null)
-const panel = computed(() => showTranscript.value && interactive.value && session.value?.status === 'running' && !store.cachedSnapshot && !props.suspended)
-watch([() => store.current, () => session.value?.createdAt, () => session.value?.status, showTranscript], () => { interactive.value = false })
-function showControls() {
-  if (showTranscript.value) interactive.value = true
-  else emit('show-terminal')
-}
 const answerData = computed(() => Array.isArray(content.value.messages) ? content.value : null)
 const answerUnavailable = computed(() => codexAnswer.value && (content.value.sourceState === 'unavailable' || !Array.isArray(answerData.value?.messages)))
 const answerPlaceholder = computed(() => !answerUnavailable.value ? '此会话还没有回答。' : store.cachedSnapshot
@@ -150,7 +142,7 @@ function insertDraftText(text) {
 // Native paste also arrives on the document when focus stays on a reply or the sidebar.
 function pasteIntoComposer(event) {
   const input = composerInput.value
-  if (panel.value || !input || !props.readingVisible || store.cachedSnapshot || sending.value ||
+  if (!input || !props.readingVisible || store.cachedSnapshot || sending.value ||
       !pageOwnsPaste(event, input, menuInput.value)) return
   if (imagePicker.value?.paste(event)) { input.focus({ preventScroll: true }); return }
   if (event.target === input) return // Let the browser insert text at the caret, with native undo.
@@ -175,10 +167,10 @@ watch(attachmentKey, key => {
   saveDraft()
   // Codex may publish its first thread ID while the user is already typing.
   const current = session.value
-  if (current?.codexThreadId && activeDraftKey === JSON.stringify([current.name, current.createdAt || '', '']) &&
-      drafts.has(activeDraftKey) && !drafts.has(key)) {
-    drafts.set(key, drafts.get(activeDraftKey))
-    drafts.delete(activeDraftKey)
+  const unbound = current && JSON.stringify([current.name, current.createdAt || '', ''])
+  if (current?.codexThreadId && drafts.has(unbound) && !drafts.has(key)) {
+    drafts.set(key, drafts.get(unbound))
+    drafts.delete(unbound)
     persistDrafts(drafts)
   }
   activeDraftKey = ''
@@ -470,10 +462,10 @@ function composerEnter(event) {
   })) return
   void send()
 }
-async function send(key = 'Enter', withText = true, command = '') {
+async function send(key = 'Enter', withText = true) {
   if (sending.value || imageUploading.value || uploadRequest || !session.value || store.cachedSnapshot) return
   // Vue postpones v-model updates during IME composition; send the visible text.
-  const name = session.value.name, text = withText ? (composerInput.value?.value ?? draft.value) : command
+  const name = session.value.name, text = withText ? (composerInput.value?.value ?? draft.value) : ''
   const generation = session.value.createdAt || '', identity = draftKey(session.value), threadId = session.value.codexThreadId || session.value.resumeThreadId || null
   const sentImages = withText ? attachments.value.slice() : [], imageKey = attachmentKey.value
   const sentFiles = withText ? files.value.slice() : []
@@ -516,7 +508,7 @@ async function send(key = 'Enter', withText = true, command = '') {
       }
     }
     if (store.current === name) {
-      if (text && kind === 'command' && codex.value) showControls()
+      if (text && kind === 'command' && codex.value) emit('show-terminal')
       else if (text && kind === 'command') emit('show-execution', true)
       else { await bottom(); refresh() }
     }
@@ -548,7 +540,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section class="mobile-terminal" :class="{ 'desktop-reader': desktop, 'codex-reader': showTranscript }" :style="{ '--reading-size': `${fontSize}px` }">
+  <section class="mobile-terminal" :class="{ 'desktop-reader': desktop }" :style="{ '--reading-size': `${fontSize}px` }">
     <div v-if="navigationOpen" id="mobile-navigation" class="mobile-navigation" role="group" aria-label="终端方向键、回车、组合键和 ESC">
       <button v-for="key in ['Up', 'Down', 'Left', 'Right', 'Enter', 'S-Left', 'Escape']" :key="key" type="button" :class="{ 'wide-key': ['Enter', 'S-Left', 'Escape'].includes(key) }"
         :aria-label="{Up:'方向键上', Down:'方向键下', Left:'方向键左', Right:'方向键右', Enter:'终端回车', 'S-Left':'Shift 加左方向键', Escape:'终端 ESC'}[key]"
@@ -561,28 +553,23 @@ onBeforeUnmount(() => {
           <ActivityBadge  class="inline-status" :status="status" :title="elapsed ? `${status.detail}（本轮已运行 ${elapsed}）` : status.detail" />
           <span v-if="elapsed" class="elapsed">已运行 {{ elapsed }}</span>
           <button v-if="!desktop && codex && session.status === 'running'" class="mobile-live" type="button" aria-label="实时终端"
-            :aria-current="liveScreen ? 'true' : undefined" @click="emit('show-terminal')">实时终端</button>
+            @click="emit('show-terminal')">实时终端</button>
           <FilePicker v-if="canAttach && session.status === 'running'" :key="'files' + attachmentKey" compact :session="session" :busy="Boolean(uploadingName)" :disabled="sending || store.cachedSnapshot" @select="uploadFiles" />
           <ImageAttachments v-if="canAttach && session.status === 'running'" compact insert-into-terminal :paste-documents="uploadFiles" preview-target=".mobile-image-drafts" ref="imagePicker" :key="attachmentKey" v-model="attachments" :session="session" :disabled="sending || store.cachedSnapshot" @busy="imageUploading = $event" @error="inputErrors[session.name] = $event" />
         </div>
         <!-- Unavailable status stays in the title row; it needs no separate action or reading space. -->
         <div v-if="['waiting', 'error', 'interrupted'].includes(status.state) && !(status.state === 'waiting' && questionPending)" class="status-guidance" :class="status.state">
           <p>{{ status.state === 'waiting' ? '按 Codex 提示选择或跳过。' : status.detail }}</p>
-          <button v-if="status.state === 'waiting'" type="button" @click="showControls">{{ showTranscript ? '在此操作' : '进入实时终端' }}</button>
+          <button v-if="status.state === 'waiting'" type="button" @click="emit('show-terminal')">进入实时终端</button>
           <button v-else-if="!showExecution" type="button" @click="emit('show-execution', false)">查看全文 <span aria-hidden="true">↗</span></button>
         </div>
       </div>
-      <textarea v-if="desktop && (!showExecution || showTranscript) && session.status === 'running'" ref="menuInput" hidden
+      <textarea v-if="desktop && !showExecution && session.status === 'running'" ref="menuInput" hidden
         class="native-paste-target" tabindex="-1" aria-label="粘贴到消息输入框"
         @blur="$event.target.hidden = true" @keydown.esc.prevent="composerInput?.focus({preventScroll:true})"
         @input="insertDraftText($event.target.value); $event.target.value = ''"></textarea>
-      <TranscriptReader v-if="showTranscript" :key="transcriptKey(session)" ref="transcript" :session="session" :terminal="controls"
+      <TranscriptReader v-if="showTranscript" :key="transcriptKey(session)" ref="transcript" :session="session"
         :positions="positions" :online="!store.cachedSnapshot && !suspended" @read="store.markRead()">
-        <template #actions="{ model }" v-if="session.status === 'running'">
-          <button v-if="!panel" type="button" :disabled="store.cachedSnapshot || sending || imageUploading || !!uploadingName || session.activity?.busy || attachments.length > 0"
-            :title="model ? '最近使用 ' + model + '，打开 /model' : '打开 Codex 的 /model 菜单'" aria-label="切换模型" @click="send('Enter', false, '/model')">{{ model ? model + ' ▾' : '切换模型' }}</button>
-          <button type="button" :disabled="store.cachedSnapshot" :aria-expanded="panel" @click="interactive = !panel">{{ panel ? '收起终端' : '终端操作' }}</button>
-        </template>
         <PendingMessages :pending-messages="pendingMessages" :session="session" @dismiss="dismissPending" @loaded="alignReading" />
       </TranscriptReader>
       <div v-else ref="pane" @mousedown.right="preparePasteMenu" @contextmenu="preparePasteMenu" :data-view="readerView" class="mobile-reading" @scroll.passive="scrolled" @wheel.passive="$event.deltaY < 0 && nearHistoryStart()"
@@ -616,14 +603,7 @@ onBeforeUnmount(() => {
       <button v-if="!showTranscript && !follow" class="latest" @click="bottom">↓ 回到最新</button>
       <p v-if="inputError || (error && !answerUnavailable)" class="mobile-error" role="alert">{{ inputError || error }}</p>
       <CodexQuestions v-if="!store.cachedSnapshot && session.status === 'running' && session.activity?.detected" :session-name="session.name" @handled="refresh()" @pending="questionPending = $event" />
-      <div v-if="panel" class="inline-terminal">
-        <TerminalView embedded ref="controls" />
-        <div class="terminal-keys" v-if="!navigationOpen">
-          <button v-for="(label, key) in { Up:'↑', Down:'↓', Left:'←', Right:'→', Enter:'回车', Escape:'Esc', Tab:'Tab', 'C-c':'中断' }"
-            :key="key" type="button" :disabled="sending" @click="send(key, false)">{{ label }}</button>
-        </div>
-      </div>
-      <form v-show="!panel" v-if="session.status === 'running'" class="composer" @submit.prevent="send()">
+      <form v-if="session.status === 'running'" class="composer" @submit.prevent="send()">
         <div class="mobile-image-drafts"></div>
         <div v-if="files.length || uploadingName" class="file-drafts">
           <span v-for="file in files" :key="file.id" class="draft-file"><span :title="file.name">{{ file.name }}</span><button type="button" :aria-label="'移除文件 ' + file.name" :disabled="sending" @click="fileDrafts[attachmentKey] = files.filter(item => item.id !== file.id)">×</button></span>
@@ -632,7 +612,7 @@ onBeforeUnmount(() => {
         <p v-if="inputNotice" class="input-notice" role="status">{{ inputNotice }}</p>
         <div v-if="more" class="keys"><button v-for="key in ['Escape', 'Tab', 'C-c']" :key="key" type="button" :disabled="sending || store.cachedSnapshot" @click="send(key, false)">{{ {Escape:'Esc', Up:'↑', Down:'↓', Left:'←', Right:'→', Tab:'Tab', 'C-c':'中断'}[key] }}</button><button type="button" :disabled="sending || store.cachedSnapshot || uploadingName || (!draft && !files.length)" @click="send(null)">仅输入</button></div>
         <div class="compose-row"><button v-if="!desktop" type="button" class="extra" :aria-expanded="more" aria-label="终端按键" @click="more = !more">＋</button>
-          <textarea ref="composerInput" v-model="draft" @keydown.enter="composerEnter" aria-label="消息输入" :placeholder="status.state === 'waiting' ? '输入回答或补充说明…' : session.activity?.busy ? '补充要求，或输入下一条消息…' : showTranscript ? '输入消息或 / 命令' : '输入消息，继续工作…'" :rows="showTranscript ? 1 : 2" enterkeyhint="enter"></textarea>
+          <textarea ref="composerInput" v-model="draft" @keydown.enter="composerEnter" aria-label="消息输入" :placeholder="status.state === 'waiting' ? '输入回答或补充说明…' : session.activity?.busy ? '补充要求，或输入下一条消息…' : '输入消息，继续工作…'" rows="2" enterkeyhint="enter"></textarea>
           <button class="send" :disabled="sending || imageUploading || Boolean(uploadingName) || store.cachedSnapshot" type="submit">{{ sending ? '…' : draft || files.length || attachments.some(image => !image.inTerminal) ? '发送' : '回车' }}</button></div>
       </form>
     </template>
@@ -640,10 +620,6 @@ onBeforeUnmount(() => {
   </section>
 </template>
 <style scoped>
-.inline-terminal { display:flex; flex-direction:column; min-height:0; flex:1.35; border-top:1px solid #394557; }
-.terminal-keys { display:flex; gap:3px; padding:5px 6px max(5px,env(safe-area-inset-bottom)); }
-.terminal-keys button { flex:1; min-width:0; padding:8px 0; color:#dbeafe; font-size:13px; border:0; border-radius:4px; background:#203047; cursor:pointer; }
-
 .mobile-terminal { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; position:relative; background:#0e1420; color:#e5eaf2 }
 .native-paste-target { position:fixed; width:10px; height:10px; padding:0; border:0; opacity:0; z-index:2; }
 .desktop-reader .mobile-reading, .desktop-reader .composer {
@@ -720,13 +696,4 @@ button { min-height:44px; border:0; border-radius:10px; padding:8px 12px; backgr
   .mobile-session-header { padding:4px 12px; }.status-guidance { padding:4px 8px; margin-top:4px; }
   .mobile-reading { padding:12px; }.composer { padding-top:6px; }
 }
-.codex-reader { background:#000 }
-.codex-reader .composer { padding:6px 8px max(8px, env(safe-area-inset-bottom)); background:#000; border:0 }
-.codex-reader .compose-row { background:#242424; padding:2px 4px 2px 8px; gap:5px }
-.codex-reader .compose-row::before { content:'›'; font:bold 16px monospace; color:#fff }
-.codex-reader textarea { border:0; padding:7px 2px; background:transparent; border-radius:0; font:16px/1.25 Menlo, Monaco, Consolas, "Liberation Mono", monospace; field-sizing:content; min-height:36px }
-.codex-reader textarea:focus { outline:none }
-.codex-reader .compose-row:focus-within { box-shadow:inset 0 -1px #a4c9ee }
-.codex-reader .send,.codex-reader .extra { color:#ccd4df; background:#323232; padding:5px 10px; border-radius:4px; min-height:36px }
-.codex-reader .send { color:#a8ddff; cursor:pointer }
 </style>

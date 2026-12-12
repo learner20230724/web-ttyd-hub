@@ -12,6 +12,7 @@ const { chromium } = require('playwright');
 const { CodexRpc } = require('../server/services/codex-rpc');
 const filesOnly = process.argv.includes('--files');
 const wheelOnly = process.argv.includes('--wheel');
+const inline = process.argv.includes('--inline');
 const pause = ms => new Promise(r => setTimeout(r, ms));
 async function until(check) { for(let i=0;i<400;i++){const v=await check();if(v)return v;await pause(100);}throw Error('Image integration timed out'); }
 let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
@@ -139,7 +140,7 @@ async function checkCodexWheel(page, modelRequests) {
   await until(()=>events.some(m=>m.method==='turn/completed'));rpc.close();initial.kill();await once(initial,'exit');
   Object.assign(process.env,env);delete process.env.TMUX;delete process.env.TMUX_PANE;
   tm=(...args)=>execFileSync('tmux',args,{env,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trimEnd();
-  tm('new-session','-d','-s','image-test','-x','120','-y','40','-c',project,'codex','resume',thread.id,'--yolo');
+  tm('new-session','-d','-s','image-test','-x','120','-y','40','-c',project,'codex',...(inline ? ['--no-alt-screen'] : []),'resume',thread.id,'--yolo');
   tm('set-option', '-g', 'mouse', 'off');
   const SessionManager=require('../server/services/session-manager');
   manager=new SessionManager(19000,19001);
@@ -396,7 +397,30 @@ async function checkCodexWheel(page, modelRequests) {
   }
   await desktop.keyboard.press('Control+u');
   await desktop.setViewportSize({width:1100,height:760});
-  await checkCodexWheel(desktop, () => requests);
+  if (inline) {
+    const host = desktop.locator('.terminal-host');
+    await desktop.getByRole('button', { name: '全文', exact: true }).click();
+    const readPosition = () => host.evaluate(el => {
+      const b = el.terminal.buffer.active;
+      return { top: b.viewportY, bottom: b.baseY, type: b.type };
+    });
+    await until(async () => {
+      const { top, bottom } = await readPosition();
+      return bottom > 5 && top === bottom;
+    });
+    const initial = await readPosition();
+    assert.equal(initial.type, 'normal');
+    assert(initial.bottom > 5);
+    await host.hover();
+    await desktop.mouse.wheel(0, -90);
+    await until(async () => (await readPosition()).top < initial.top);
+    await desktop.mouse.wheel(0, 150);
+    await until(async () => {
+      const { top, bottom } = await readPosition();
+      return top === bottom;
+    });
+    console.log('PASS inline Codex local scrollback and return to the live screen');
+  } else await checkCodexWheel(desktop, () => requests);
   await desktop.context().grantPermissions(['clipboard-read','clipboard-write']);
   await desktop.evaluate(async bytes=>navigator.clipboard.write([new ClipboardItem({'image/png':new Blob([new Uint8Array(bytes)],{type:'image/png'})})]),[...png]);
   const attached = desktop.waitForResponse(r=>r.url().endsWith('/image-test/input') && r.request().method()==='POST');
@@ -477,7 +501,7 @@ async function checkCodexWheel(page, modelRequests) {
   }
   console.log('PASS mobile removal: restored legacy and single attachments, first of two, phone and terminal text retained, only the intended image delivered');
   console.log('PASS submitted CJK transcript: complete rendered text and visible rightmost glyphs at three viewport widths');
-  console.log('PASS fullscreen wheel + fractional trackpad deltas preserve drafts without model input');
+  if (!inline) console.log('PASS fullscreen wheel + fractional trackpad deltas preserve drafts without model input');
   console.log('PASS desktop Answer and Full: inline reply pixels match phone, reload and retry, chronological messages, draft and scroll restoration, interactive terminal');
   console.log('PASS actual Codex: PNG upload -> image attachment -> model input_image; real view_image and generated-event previews; reload and desktop/mobile image rendering.');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{

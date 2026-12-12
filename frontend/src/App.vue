@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, provide, nextTick, watch, defineAsyncComponent } from "vue";
+import { computed, ref, provide, nextTick, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
 import { draftKey } from './utils/session-drafts.mjs';
 import { scopedStorageKey } from './utils/session-metadata.mjs';
 import Sidebar from "./components/Sidebar.vue";
@@ -48,17 +48,56 @@ const view = computed(() => {
   if (choice === 'full' || choice === 'answer') return choice;
   return isMobile && savedReading.showExecution === true ? 'full' : 'answer';
 });
-const useReader = computed(() => isMobile || (view.value !== 'terminal' && (codexSelected.value || selected.value?.status === 'stopped')));
+const runningCodex = computed(() => codexSelected.value && selected.value?.status === 'running');
+const useReader = computed(() => runningCodex.value ? view.value === 'answer' : isMobile || selected.value?.status === 'stopped');
+const terminal = ref(null);
+// Cover the first keystrokes between an explicit click and the first verified
+// screen, including the lazy import. Never queue an Enter or replay a reconnect.
+let opening;
+function cancelOpening() {
+  if (!opening) return;
+  clearTimeout(opening.timer);
+  opening = null;
+  window.removeEventListener('keydown', rememberKey, true);
+  window.removeEventListener('blur', cancelOpening);
+}
+function rememberKey(event) {
+  if (event.target !== document.body && !event.target.closest?.('.reading-controls, .terminal-host')) {
+    cancelOpening();
+    return;
+  }
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+  if (event.key === 'Backspace') opening.keys.pop();
+  else if (event.key === 'Tab' && opening.keys.length) opening.keys.push('\t');
+  else if (event.key.length === 1) opening.keys.push(event.key);
+  else { if (event.key === 'Escape') cancelOpening(); return; }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+function terminalReady(term) {
+  const queued = opening;
+  cancelOpening();
+  if (queued?.key !== viewKey.value || store.cachedSnapshot || document.hidden) return;
+  for (const key of queued.keys) term.input(key, true);
+}
+watch([viewKey, useReader, showCreateDialog, () => store.cachedSnapshot], cancelOpening, { flush: 'sync' });
+onBeforeUnmount(cancelOpening);
 function selectView(next) {
   const key = viewKey.value;
   if (!key) return;
-  if (next === 'terminal' && isMobile) navigationOpen.value = true;
+  const entering = useReader.value && runningCodex.value && next !== 'answer';
   sessionChoice.value = next;
+  if (entering && !store.cachedSnapshot && store.platform !== 'win32') {
+    opening = { key, keys: [], timer: setTimeout(cancelOpening, 1500) };
+    window.addEventListener('keydown', rememberKey, true);
+    window.addEventListener('blur', cancelOpening);
+  }
   try {
     localStorage.setItem(key, next);
     unsavedChoices.delete(key);
   } catch { unsavedChoices.set(key, next); }
-  if (isMobile) readingRefresh.value++;
+  if (!useReader.value) nextTick(() => terminal.value?.focus());
+  else if (isMobile) readingRefresh.value++;
 }
 const reader = ref(null);
 async function composeFiles(files, images) {
@@ -69,9 +108,10 @@ async function composeFiles(files, images) {
 }
 const fullSize = ref(Math.min(24, Math.max(8, Number(savedReading.fullSize) || 15)));
 const readingSize = ref(Number.isFinite(savedReading.fontSize) ? Math.max(4, Math.min(24, savedReading.fontSize)) : 16);
+const terminalSize = computed(() => codexSelected.value && view.value !== 'answer');
 const currentSize = computed({
-  get: () => view.value === 'full' && codexSelected.value ? fullSize.value : readingSize.value,
-  set: size => { if (view.value === 'full' && codexSelected.value) fullSize.value = Math.max(8, size); else readingSize.value = size; }
+  get: () => terminalSize.value ? fullSize.value : readingSize.value,
+  set: size => { if (terminalSize.value) fullSize.value = Math.max(8, size); else readingSize.value = size; }
 });
 watch([readingSize, fullSize], ([fontSize, fullSize]) => {
   try { localStorage.setItem(readingKey, JSON.stringify({ ...savedReading, fontSize, fullSize })); } catch {}
@@ -144,7 +184,7 @@ function handleMobileOverlayClick() {
       </div>
 
       <div v-if="isMobile || codexSelected" class="reading-controls" aria-label="会话视图">
-        <button v-if="isMobile" type="button" class="reading-control navigation-toggle" :class="{ selected: navigationOpen }"
+        <button v-if="isMobile && useReader" type="button" class="reading-control navigation-toggle" :class="{ selected: navigationOpen }"
           aria-label="方向键与回车" :aria-expanded="navigationOpen" aria-controls="mobile-navigation"
           @click="navigationOpen = !navigationOpen">✥</button>
         <div class="reading-views" role="group" aria-label="阅读视图">
@@ -152,13 +192,13 @@ function handleMobileOverlayClick() {
             :aria-pressed="view === 'answer'" :aria-label="isMobile ? '隐藏执行过程' : '回答'" title="回答"
             @click="selectView('answer')">回答</button>
           <button type="button" class="reading-control" :class="{ selected: view === 'full' }"
-            :aria-pressed="view === 'full'" :aria-label="isMobile ? '显示执行过程' : '全文'" title="阅读保存的会话文字"
+            :aria-pressed="view === 'full'" :aria-label="isMobile ? '显示执行过程' : '全文'" :title="runningCodex ? '直接操作 Codex，滚动并搜索全文' : '阅读保存的会话文字'"
             @click="selectView('full')">全文</button>
         </div>
-        <button v-if="!isMobile && codexSelected && selected?.status === 'running'" type="button" class="reading-control terminal-choice"
+        <button v-if="runningCodex && (!isMobile || !useReader)" type="button" class="reading-control terminal-choice"
           :class="{ selected: liveTerminal }" aria-label="实时终端" :aria-current="liveTerminal ? 'true' : undefined" title="打开实时终端" @click="selectView('terminal')">实时终端</button>
-        <template v-if="useReader">
-          <button type="button" class="reading-control" aria-label="缩小字体" :disabled="currentSize <= (view === 'full' && codexSelected ? 8 : 4)" @click="currentSize = Math.max(4, currentSize - 1)">A−</button>
+        <template v-if="useReader || runningCodex">
+          <button type="button" class="reading-control" aria-label="缩小字体" :disabled="currentSize <= (terminalSize ? 8 : 4)" @click="currentSize = Math.max(4, currentSize - 1)">A−</button>
           <button type="button" class="reading-control" aria-label="放大字体" :disabled="currentSize >= 24" @click="currentSize = Math.min(24, currentSize + 1)">A+</button>
         </template>
       </div>
@@ -179,9 +219,11 @@ function handleMobileOverlayClick() {
         @select="closeOverlayAfterSelection"
       />
 
-      <MobileTerminal v-if="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="view !== 'answer'" :live-screen="liveTerminal" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="currentSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!showCreateDialog && (!isMobile || sidebarCollapsed)"
+      <MobileTerminal v-if="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="view !== 'answer'" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="currentSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!showCreateDialog && (!isMobile || sidebarCollapsed)"
         @show-execution="selectView('full'); navigationOpen ||= $event" @show-terminal="selectView('terminal')" />
-      <TerminalView v-else-if="!showCreateDialog" @compose-files="composeFiles" @create="openDialog()" />
+      <TerminalView v-else-if="!showCreateDialog" ref="terminal" :full="runningCodex && view === 'full'" :mobile="isMobile"
+        :positions="readingPositions" :font-size="runningCodex ? fullSize : 15" :visible="!isMobile || sidebarCollapsed"
+        @ready="terminalReady" @offline="cancelOpening" @compose-files="composeFiles" @create="openDialog()" />
     </div>
 
     <CreateDialog v-if="showCreateDialog" :history-only="historyOnly" @close="showCreateDialog = false" />

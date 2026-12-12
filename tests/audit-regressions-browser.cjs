@@ -14,7 +14,7 @@ const path = require('node:path');
  app.get('/api/sessions',(q,r)=>r.json({sessions,shared}));app.get('/api/sessions/shells',(q,r)=>r.json({platform:'linux',shells:[]}));app.get('/api/sessions/:name/questions',(q,r)=>r.json({supported:false,requests:[]}));
  app.get('/api/sessions/:name/mobile',(q,r)=>{reads++;if(q.query.view==='full'||mode==='fallback')return r.json({text:'真实终端输出（合成测试）'});if(mode==='empty')return r.json({messages:[],sourceState:'unavailable',threadId:reader.codexThreadId});r.json({messages:[{id:'a1',role:'assistant',text:'线程 A 的旧回答',phase:'final_answer'}],completed:'t1',contentRevision:'r1',threadId:'thread-A'})});
  app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname,'../server/public')));
- const server=app.listen(0,'127.0.0.1');await once(server,'listening');const ws=require('../server/ws')(server,m);const b=await chromium.launch({args:['--no-sandbox']});
+ const server=app.listen(0,'127.0.0.1');await once(server,'listening');const ws=require('../server/ws')(server,m);const terminals=require('./synthetic-terminal.cjs')(server,{sessions:{get:name=>sessions.find(s=>s.name===name)}});const b=await chromium.launch({args:['--no-sandbox']});
  try {
   for (const width of [360,1280]) {
    mode='structured';reader.codexThreadId='thread-A';reader.activity={available:true,phase:'completed',completed:'t1',contentRevision:'r1'};busy.activity={available:true,detected:true,busy:true,phase:'working'};
@@ -56,6 +56,7 @@ const path = require('node:path');
    assert.equal(await p.getByText('线程 A 的旧回答',{exact:true}).count(),0);assert.equal(await p.locator('.composer textarea').inputValue(),'');
    mode='fallback';await p.getByRole('button',{name:width>=768?'回答':'隐藏执行过程',exact:true}).click();await p.waitForTimeout(200);assert.equal(await p.locator('.mobile-output').count(),0);
    await p.getByRole('button',{name:width>=768?'全文':'显示执行过程',exact:true}).click();
+   await p.locator('.history-search').click();
    await p.getByText('真实终端输出（合成测试）',{exact:true}).waitFor();
    await p.getByRole('button',{name:width>=768?'回答':'隐藏执行过程',exact:true}).click();await p.locator('.answer-placeholder').waitFor();
    if(width<768) await p.getByRole('button',{name:'会话列表',exact:true}).click();
@@ -64,5 +65,5 @@ const path = require('node:path');
    await p.getByText('操作确认超时，请刷新确认结果',{exact:true}).waitFor();assert.equal(await p.evaluate(()=>window.__patchSignal),true);assert.deepEqual(errors,[]);
    await ctx.close(); console.log('PASS identity, stale order/count, draft persistence, distinct views and mutation deadline:',width);
   }
- } catch (error) { console.error(error); process.exitCode=1; } finally {await b.close();for(const c of ws.clients)c.terminate();ws.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
+ } catch (error) { console.error(error); process.exitCode=1; } finally {await b.close();for(const c of ws.clients)c.terminate();ws.close();terminals.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1});

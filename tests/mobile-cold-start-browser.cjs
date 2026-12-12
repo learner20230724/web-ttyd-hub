@@ -60,6 +60,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
   app.get('/cache-seed', (_req, res) => res.send('<!doctype html><title>Cache seed</title>'));
   app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../server/public')));
   const server = app.listen(0, '127.0.0.1'), wss = setupWebSocket(server, manager);
+  const terminals = require('./synthetic-terminal.cjs')(server, manager);
   await once(server, 'listening');
   const context = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true });
   await context.addInitScript(({ createdAt, hidden }) => {
@@ -103,7 +104,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
     },
     async close() {
       await context.close(); manager.activity.close();
-      wss.clients.forEach(ws => ws.terminate()); wss.close();
+      wss.clients.forEach(ws => ws.terminate()); wss.close(); terminals.close();
       server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
       await fs.rm(directory, { recursive: true, force: true });
     },
@@ -125,6 +126,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
           'An optional cached terminal snapshot is not a failed answer request');
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '01-cold-start-fallback.png') });
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
+        await f.page.locator('.history-search').tap();
         await f.page.getByText('正在等待这段会话的文字记录…', { exact: true }).waitFor({ timeout: 1000 });
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
         await f.page.getByText(cachedFallback ? dialoguePending : '正在读取回答…', { exact: true }).waitFor({ timeout: 1000 });
@@ -136,6 +138,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
         assert(f.discoveryReads >= 2, 'Discovery retries while idle; a message cannot be its trigger');
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '02-cold-start-idle-answer.png') });
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
+        await f.page.locator('.history-search').tap();
         await f.page.getByText(/TOOL_DETAIL_ONLY_IN_FULL/).waitFor({ timeout: 1000 });
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '03-cold-start-full.png') });
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
@@ -174,6 +177,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
       assert.equal(await unavailable.page.locator('.status-guidance').count(), 0, 'An unavailable answer needs no additional header banner');
       await unavailable.page.screenshot({ path: path.join(screenshots, '05-answer-source-unavailable.png') });
       await unavailable.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
+      await unavailable.page.locator('.history-search').tap();
       await unavailable.page.getByText('正在等待这段会话的文字记录…', { exact: true }).waitFor({ timeout: 1000 });
       assert.equal(unavailable.inputs, 0);
       await unavailable.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
@@ -218,7 +222,9 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
       await replaceAndSelect();
       replacement.acceptInputs();
       await input.fill('/status'); await page.locator('.send').tap();
-      await page.getByText('已发送到终端', { exact: true }).waitFor();
+      await page.locator('.terminal-host[data-view="terminal"]').waitFor();
+      await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
+      assert.equal(await input.inputValue(), '');
       await input.fill('旧会话通知旁的草稿');
       await replaceAndSelect();
       await page.screenshot({ path: path.join(screenshots, '07-replacement-session-clean.png') });
