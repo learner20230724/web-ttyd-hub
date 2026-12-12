@@ -50,6 +50,9 @@ const { chromium } = require('playwright');
     if (/\/history$|\/input$|^\/terminal\//.test(req.path)) requestsToTerminal++;
     next();
   });
+  // This fixture serves the tmux WebSocket protocol on either test runner.
+  // A Windows Hub normally embeds a separate ConPTY worker at /terminal/.
+  app.get('/api/sessions/shells', (_req, res) => res.json({ platform: 'linux', shells: manager.getShells() }));
   app.use('/api/sessions', routes(manager));
   app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../server/public')));
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
