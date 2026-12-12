@@ -2,16 +2,16 @@
 import { pageHidden, receiveVisibility } from '../utils/page-visibility.mjs'
 import fileLimits from '../../../shared/file-limits.json'
 import { pageOwnsPaste } from '../utils/page-paste.mjs'
-import { draftKey, loadDrafts, persistDrafts } from '../utils/session-drafts.mjs'
+import { draftKey, sameDraft, loadDrafts, persistDrafts } from '../utils/session-drafts.mjs'
+import { scopedStorageKey } from '../utils/session-metadata.mjs'
 import { hubUrl } from '../utils/base.mjs'
 
 import { ref, shallowRef, markRaw, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { contentKey, peekContent, loadContent, fetchContent } from '../utils/session-content.mjs'
 import { untilAbort } from '../utils/request-deadline.mjs'
 import { inputKind, receiptCandidates, reconcileInputs } from '../utils/input-receipts.mjs'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
-import { terminalSegments, tableMarkdown } from '../utils/terminal-tables.mjs'
+import { renderMarkdown } from '../utils/markdown.mjs'
+import { terminalSegments } from '../utils/terminal-tables.mjs'
 import { ansiToRuns } from '../utils/ansi.mjs'
 import { useSessionStore } from '../stores/sessions'
 import ActivityBadge from './ActivityBadge.vue'
@@ -23,13 +23,14 @@ import PendingMessages from './PendingMessages.vue'
 import TranscriptReader from './TranscriptReader.vue'
 import { transcriptKey } from '../utils/transcript-cache.mjs'
 const emit = defineEmits(['show-execution', 'show-terminal'])
-const props = defineProps({ desktop: Boolean, positions: { type: Map, required: true }, navigationOpen: Boolean, showExecution: Boolean, suspended: Boolean, refreshTrigger: Number, readingVisible: { type: Boolean, default: true }, fontSize: { type: Number, default: 16 } })
+const props = defineProps({ active: Boolean, desktop: Boolean, positions: { type: Map, required: true }, navigationOpen: Boolean, showExecution: Boolean, suspended: Boolean, refreshTrigger: Number, readingVisible: { type: Boolean, default: true }, fontSize: { type: Number, default: 16 } })
 const store = useSessionStore()
 const session = computed(() => store.sessions.find(s => s.name === store.current))
 const status = computed(() => session.value ? store.activityStatus(session.value) : null)
 const now = ref(Date.now())
 let lastHidden = pageHidden()
 const elapsedTimer = setInterval(() => {
+  if (!props.active) return
   now.value = Date.now()
   // Some WebViews change visibility after the initial read was skipped without
   // delivering visibilitychange. Reuse the clock to recover that missed read.
@@ -74,7 +75,10 @@ let uploadRequest = null
 const attachmentKey = computed(() => draftKey(session.value))
 const attachments = computed({ get: () => imageDrafts.value[attachmentKey.value] || [], set: value => { imageDrafts.value[attachmentKey.value] = value } })
 const files = computed(() => fileDrafts.value[attachmentKey.value] || [])
-watch(attachmentKey, () => {
+const pickerGeneration = ref(0)
+watch(attachmentKey, (key, previous) => {
+  if (sameDraft(previous, key)) return
+  pickerGeneration.value++
   imageUploading.value = false
   uploadRequest?.abort()
   uploadRequest = null
@@ -102,8 +106,8 @@ async function uploadFiles(selected) {
         }), request.signal)
         const result = await untilAbort(response.json(), request.signal)
         if (!response.ok) throw new Error(result.error || '文件上传失败')
-        if (uploadRequest !== request || attachmentKey.value !== identity) return
-        fileDrafts.value[identity] = [...files.value, result]
+        if (uploadRequest !== request || !sameDraft(identity, attachmentKey.value)) return
+        fileDrafts.value[attachmentKey.value] = [...files.value, result]
       } finally { clearTimeout(timer) }
     }
     return true
@@ -115,7 +119,7 @@ async function uploadFiles(selected) {
 }
 async function composeFiles(documents, images = []) {
   const identity = attachmentKey.value
-  if (await uploadFiles(documents) && images.length && !disposed && attachmentKey.value === identity) {
+  if (await uploadFiles(documents) && images.length && !disposed && sameDraft(identity, attachmentKey.value)) {
     await imagePicker.value?.addFiles(images)
   }
 }
@@ -186,15 +190,39 @@ const inputErrors = ref({})
 let inputRequest = null
 const transcriptIds = new Map()
 let inputGenerations = new Map()
+// Once the terminal accepts a prompt the text leaves the draft. Keep that
+// receipt in this tab until the conversation catches up, including a reload.
+const receiptsKey = scopedStorageKey('web-ttyd-hub.pending.v1')
+function savePending() {
+  const rows = []
+  for (const [name, key] of inputGenerations) {
+    const delivered = pendingBySession.value[name]?.filter(item => item.status === 'delivered')
+    if (delivered?.length) rows.push([name, key, delivered])
+  }
+  try {
+    if (rows.length) sessionStorage.setItem(receiptsKey, JSON.stringify(rows))
+    else sessionStorage.removeItem(receiptsKey)
+  } catch { /* Storage is optional. Keep the active tab's in-memory receipts. */ }
+}
 watch(() => store.sessions.map(s => [s.name, draftKey(s)]), entries => {
   const next = new Map(entries)
+  if (!inputGenerations.size && next.size) {
+    try {
+      for (const [name, key, items] of JSON.parse(sessionStorage.getItem(receiptsKey) || '[]')) {
+        if (sameDraft(key, next.get(name)) && Array.isArray(items)) pendingBySession.value[name] = items
+      }
+    } catch { /* Missing or expired tab data. */ }
+  }
+  let changed = false
   for (const [name, generation] of inputGenerations) {
-    if (next.get(name) === generation) continue
+    if (generation !== next.get(name) && pendingBySession.value[name]?.length) changed = true
+    if (sameDraft(generation, next.get(name))) continue
     transcriptIds.delete(name)
     delete pendingBySession.value[name]; delete inputNotices.value[name]; delete inputErrors.value[name]
     // Drafts are restored separately using the full conversation identity.
   }
   inputGenerations = next
+  if (changed) savePending()
 }, { immediate: true, flush: 'sync' })
 const pendingMessages = computed(() => pendingBySession.value[store.current] || [])
 const inputError = computed(() => inputErrors.value[store.current] || '')
@@ -203,7 +231,11 @@ const inputNotice = computed(() => {
   return notice?.expiresAt > now.value ? notice.text : ''
 })
 function reconcilePending(name, data) {
-  pendingBySession.value[name] = reconcileInputs(pendingBySession.value[name] || [], data)
+  const pending = pendingBySession.value[name]
+  if (pending?.length) {
+    pendingBySession.value[name] = reconcileInputs(pending, data)
+    if (pendingBySession.value[name].length !== pending.length) savePending()
+  }
   const receipts = receiptCandidates(data)
   transcriptIds.set(name, receipts.map(m => m.id))
   // A second device may have submitted this shared terminal draft.
@@ -213,7 +245,10 @@ function reconcilePending(name, data) {
     if (remaining.length !== attachments.value.length) attachments.value = remaining
   }
 }
-function dismissPending(id) { pendingBySession.value[store.current] = pendingMessages.value.filter(item => item.id !== id) }
+function dismissPending(id) {
+  pendingBySession.value[store.current] = pendingMessages.value.filter(item => item.id !== id)
+  savePending()
+}
 const renderedMessages = new Map(), renderedOutput = new WeakMap()
 const earlierMessages = shallowRef([]), earlierAvailable = ref(null), loadingEarlier = ref(false)
 async function loadEarlier() {
@@ -243,25 +278,10 @@ async function loadEarlier() {
   } catch (e) { if (key === visibleKey && token === epoch) error.value = e.message }
   finally { clearTimeout(timeout); loadingEarlier.value = false }
 }
-// Older Android shells block new windows. Preserve their existing link handling.
-const opensNewTabs = !navigator.userAgent.includes('; wv)') || navigator.userAgent.includes(' TTYdHub');
-function renderMarkdown(text) {
-  const body = DOMPurify.sanitize(marked.parse(tableMarkdown(text)), {
-    FORBID_TAGS: ['img'], FORBID_ATTR: ['style'], RETURN_DOM: true,
-  })
-  if (opensNewTabs) {
-    for (const link of body.querySelectorAll('a[href], area[href]')) {
-      link.setAttribute('target', '_blank')
-      link.setAttribute('rel', 'noopener noreferrer')
-      link.removeAttribute('download')
-    }
-  }
-  return body.innerHTML
-}
 const messages = computed(() => [...new Map([...earlierMessages.value, ...(answerData.value?.messages || [])].map(m => [m.id, m])).values()].map(m => {
   const key = `${m.role}:${m.id}`
   const old = renderedMessages.get(key)
-  if (old?.text === m.text && old?.phase === m.phase && JSON.stringify(old?.images) === JSON.stringify(m.images)) return old
+  if (old?.text === m.text && old?.phase === m.phase && old?.completion === m.completion && JSON.stringify(old?.images) === JSON.stringify(m.images)) return old
   const rendered = markRaw({ ...m, html: renderMarkdown(m.text) })
   renderedMessages.set(key, rendered)
   if (renderedMessages.size > 1200) renderedMessages.delete(renderedMessages.keys().next().value)
@@ -286,7 +306,7 @@ function atLatest() {
 }
 function alignReading() {
   const element = pane.value
-  if (!element || disposed) return
+  if (!props.active || !element || disposed) return
   rememberReadingSize(element)
   if (follow.value) element.scrollTop = element.scrollHeight
   store.markRead()
@@ -302,13 +322,16 @@ function contentBehind(displayed, activity = {}) {
 }
 // Selection and a completion notification are not proof that the reply was seen.
 // The content snapshot carries the completion it actually includes.
-const releaseReadGuard = store.setReadGuard(selected => props.readingVisible && (showTranscript.value
+const canMarkRead = selected => props.readingVisible && (showTranscript.value
   ? transcript.value?.hasRead(selected.activity)
   : follow.value && atLatest() &&
   (!codexAnswer.value || Array.isArray(answerData.value?.messages)) &&
   visibleKey === contentKey(selected, readerView.value) &&
   (codexAnswer.value ? answerData.value?.completed : content.value.completed) === selected.activity?.completed &&
-  !contentBehind(codexAnswer.value ? answerData.value : content.value, selected.activity)))
+  !contentBehind(codexAnswer.value ? answerData.value : content.value, selected.activity))
+watch(() => props.active, (active, _, cleanup) => {
+  if (active) cleanup(store.setReadGuard(canMarkRead))
+}, { immediate: true, flush: 'sync' })
 watch(() => props.suspended, paused => { if (!paused) void refresh(epoch, true) })
 watch(() => props.readingVisible, () => store.markRead(), { flush: 'post' })
 function nearHistoryStart() {
@@ -323,7 +346,7 @@ function savePosition() {
 }
 function scrolled() {
   const p = pane.value
-  if (!p || switching) return
+  if (!props.active || !p || switching) return
   const resized = measuredPane !== p || measuredWidth !== p.clientWidth || measuredHeight !== p.clientHeight
   if (resized) rememberReadingSize(p)
   // A viewport/keyboard resize is not an instruction to stop following the
@@ -365,7 +388,7 @@ function refreshDelay() {
     contentBehind(displayed, activity) || error.value || pendingMessages.value.length || sending.value || questionPending.value || Date.now() < quickRefreshUntil ? 1200 : 5000
 }
 async function refresh(token = epoch, fresh = false) {
-  if (disposed || token !== epoch || props.suspended) return
+  if (!props.active || disposed || token !== epoch || props.suspended) return
   clearTimeout(timer)
   const selected = session.value, view = readerView.value
   // A cached name may now belong to a replacement session on the server. Keep
@@ -418,10 +441,16 @@ watch(() => [store.current, session.value?.activity?.phase, session.value?.activ
   // A newly completed turn still replaces an older in-flight progress request.
   if (value[0] === previous?.[0] && value.slice(1).some((item, index) => item !== previous[index + 1])) void refresh(epoch, Boolean(value[3] && value[3] !== previous[3]))
 })
-watch([() => store.current, readerView, () => session.value?.createdAt, () => store.cachedSnapshot, () => props.refreshTrigger, () => session.value?.codexThreadId || session.value?.resumeThreadId], async ([name, view]) => {
+watch([() => store.current, readerView, () => props.active, () => session.value?.createdAt, () => store.cachedSnapshot, () => props.refreshTrigger, () => session.value?.codexThreadId || session.value?.resumeThreadId], async ([name, view]) => {
   savePosition()
   const token = ++epoch, selected = session.value
   clearTimeout(timer); readingInFlight = false; nextReadAt = Date.now(); error.value = ''; answerStartedAt.value = Date.now(); switching = true
+  if (!props.active) {
+    visibleKey = null
+    content.value = {}
+    switching = false
+    return
+  }
   const nextKey = selected ? contentKey(selected, view) : null
   if (visibleKey !== nextKey) {
     const saved = props.positions.get(nextKey)
@@ -432,14 +461,19 @@ watch([() => store.current, readerView, () => session.value?.createdAt, () => st
   follow.value = props.positions.get(visibleKey)?.follow ?? true
   const cached = selected && !showTranscript.value ? peekContent(selected, view) : null
   content.value = {} // A different session must never display the previous session's text.
-  if (cached) await display(cached, true)
+  if (cached) {
+    if (view === 'answer') reconcilePending(name, cached.data)
+    await display(cached, true)
+  }
   if (disposed || token !== epoch) return
   if (!selected) { switching = false; return }
   // Disk reads run independently of the network, so unavailable browser storage
   // cannot hold up a fresh response. The unseen view only warms from local disk;
   // downloading full terminal logs waits until the user actually opens them.
   if (!cached && !showTranscript.value) void loadContent(selected, view).then(stored => {
-    if (token === epoch) return display(stored, true)
+    if (!stored || token !== epoch) return
+    if (view === 'answer') reconcilePending(name, stored.data)
+    return display(stored, true)
   })
   const other = view === 'answer' ? 'full' : 'answer'
   if ((other === 'answer' || !codex.value) && !peekContent(selected, other)) void loadContent(selected, other).then(entry => {
@@ -457,8 +491,8 @@ function composerEnter(event) {
   if (event.repeat) return
   const input = event.target, text = input.value, view = props.showExecution, identity = attachmentKey.value
   if (imagePicker.value?.deferEnter(() => {
-    if (input === composerInput.value && input.value === text && attachmentKey.value === identity &&
-        props.showExecution === view && props.readingVisible && session.value?.status === 'running') void send()
+    if (input === composerInput.value && input.value === text && sameDraft(identity, attachmentKey.value) &&
+        props.showExecution === view && (props.readingVisible || !props.active) && session.value?.status === 'running') void send()
   })) return
   void send()
 }
@@ -467,11 +501,11 @@ async function send(key = 'Enter', withText = true) {
   // Vue postpones v-model updates during IME composition; send the visible text.
   const name = session.value.name, text = withText ? (composerInput.value?.value ?? draft.value) : ''
   const generation = session.value.createdAt || '', identity = draftKey(session.value), threadId = session.value.codexThreadId || session.value.resumeThreadId || null
-  const sentImages = withText ? attachments.value.slice() : [], imageKey = attachmentKey.value
+  const sentImages = withText ? attachments.value.slice() : []
   const sentFiles = withText ? files.value.slice() : []
   const receiptText = [text, ...sentFiles.map(file => '附件：' + file.name)].filter(Boolean).join('\n')
   const uninserted = sentImages.filter(image => !image.inTerminal)
-  const sameSession = () => inputGenerations.get(name) === identity
+  const sameSession = () => sameDraft(identity, inputGenerations.get(name))
   const kind = sentFiles.length ? 'prompt' : inputKind(text, session.value)
   if (withText) draft.value = text
   sending.value = true; error.value = ''
@@ -494,12 +528,20 @@ async function send(key = 'Enter', withText = true) {
     if (disposed || !sameSession()) return
     if (pending) {
       const item = pendingBySession.value[name]?.find(item => item.id === pending.id)
-      if (item) { item.status = 'delivered'; item.receivedAfter = data.receivedAfter; item.threadId = data.threadId || threadId }
+      if (item) {
+        item.status = 'delivered'
+        item.receivedAfter = data.receivedAfter
+        item.threadId = data.threadId || threadId
+        savePending()
+      }
     } else if (receiptText) inputNotices.value[name] = { text: key ? '已发送到终端' : '已输入终端，尚未按回车', expiresAt: Date.now() + 4000 }
     if (withText) {
+      const imageKey = inputGenerations.get(name)
       delete fileDrafts.value[imageKey]
       delete imageDrafts.value[imageKey]
-      drafts.delete(imageKey); persistDrafts(drafts)
+      drafts.delete(imageKey)
+      if (draft.value && draft.value !== text && store.current === name) drafts.set(imageKey, { text: draft.value, images: [], files: [] })
+      persistDrafts(drafts)
       if (store.current === name && draft.value === text) {
         draft.value = ''
         // Vue intentionally skips DOM writes during composition. Clear only
@@ -507,7 +549,7 @@ async function send(key = 'Enter', withText = true) {
         if (composerInput.value?.value === text) composerInput.value.value = ''
       }
     }
-    if (store.current === name) {
+    if (props.active && store.current === name) {
       if (text && kind === 'command' && codex.value) emit('show-terminal')
       else if (text && kind === 'command') emit('show-execution', true)
       else { await bottom(); refresh() }
@@ -532,7 +574,7 @@ onBeforeUnmount(() => {
   uploadRequest?.abort()
   savePosition()
   saveDraft(); window.removeEventListener('pagehide', saveDraft)
-  disposed = true; epoch++; clearTimeout(timer); clearInterval(elapsedTimer); releaseReadGuard()
+  disposed = true; epoch++; clearTimeout(timer); clearInterval(elapsedTimer)
   readingResize?.disconnect()
   inputRequest?.abort()
   document.removeEventListener('visibilitychange', resumeReading); window.removeEventListener('online', resumeReading)
@@ -540,7 +582,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section class="mobile-terminal" :class="{ 'desktop-reader': desktop }" :style="{ '--reading-size': `${fontSize}px` }">
+  <section v-if="active || imageUploading || uploadingName" v-show="active" class="mobile-terminal" :class="{ 'desktop-reader': desktop }" :style="{ '--reading-size': `${fontSize}px` }">
     <div v-if="navigationOpen" id="mobile-navigation" class="mobile-navigation" role="group" aria-label="终端方向键、回车、组合键和 ESC">
       <button v-for="key in ['Up', 'Down', 'Left', 'Right', 'Enter', 'S-Left', 'Escape']" :key="key" type="button" :class="{ 'wide-key': ['Enter', 'S-Left', 'Escape'].includes(key) }"
         :aria-label="{Up:'方向键上', Down:'方向键下', Left:'方向键左', Right:'方向键右', Enter:'终端回车', 'S-Left':'Shift 加左方向键', Escape:'终端 ESC'}[key]"
@@ -555,7 +597,7 @@ onBeforeUnmount(() => {
           <button v-if="!desktop && codex && session.status === 'running'" class="mobile-live" type="button" aria-label="实时终端"
             @click="emit('show-terminal')">实时终端</button>
           <FilePicker v-if="canAttach && session.status === 'running'" :key="'files' + attachmentKey" compact :session="session" :busy="Boolean(uploadingName)" :disabled="sending || store.cachedSnapshot" @select="uploadFiles" />
-          <ImageAttachments v-if="canAttach && session.status === 'running'" compact insert-into-terminal :paste-documents="uploadFiles" preview-target=".mobile-image-drafts" ref="imagePicker" :key="attachmentKey" v-model="attachments" :session="session" :disabled="sending || store.cachedSnapshot" @busy="imageUploading = $event" @error="inputErrors[session.name] = $event" />
+          <ImageAttachments v-if="canAttach && session.status === 'running'" compact insert-into-terminal :paste-documents="uploadFiles" preview-target=".mobile-image-drafts" ref="imagePicker" :key="pickerGeneration" v-model="attachments" :session="session" :disabled="sending || store.cachedSnapshot" @busy="imageUploading = $event" @error="inputErrors[session.name] = $event" />
         </div>
         <!-- Unavailable status stays in the title row; it needs no separate action or reading space. -->
         <div v-if="['waiting', 'error', 'interrupted'].includes(status.state) && !(status.state === 'waiting' && questionPending)" class="status-guidance" :class="status.state">
@@ -578,7 +620,7 @@ onBeforeUnmount(() => {
         <template v-if="!showExecution && messages.length">
           <button v-if="earlierAvailable ?? answerData?.hasEarlier" type="button" :disabled="loadingEarlier" @click="loadEarlier">{{ loadingEarlier ? '加载中…' : '加载更早消息' }}</button>
           <article v-for="message in messages" :key="message.id" :class="['message', message.role]" :data-message-id="message.id">
-            <div class="speaker">{{ message.role === 'user' ? '你' : message.phase === 'image' ? 'Codex · 图片' : message.phase === 'commentary' ? 'Codex · 工作进展' : 'Codex · 回复' }}</div>
+            <div class="speaker">{{ message.role === 'user' ? '你' : message.phase === 'image' ? 'Codex · 图片' : message.phase === 'commentary' ? 'Codex · 工作进展' : 'Codex · 回复' }}<span v-if="message.completion" class="completed-at">{{ message.completion }}</span></div>
             <div class="markdown" v-html="message.html"></div>
             <MessageImages v-if="message.images?.length" :images="message.images" :session-name="session.name" :generation="session.createdAt" @loaded="alignReading" />
           </article>
@@ -602,7 +644,7 @@ onBeforeUnmount(() => {
 
       <button v-if="!showTranscript && !follow" class="latest" @click="bottom">↓ 回到最新</button>
       <p v-if="inputError || (error && !answerUnavailable)" class="mobile-error" role="alert">{{ inputError || error }}</p>
-      <CodexQuestions v-if="!store.cachedSnapshot && session.status === 'running' && session.activity?.detected" :session-name="session.name" @handled="refresh()" @pending="questionPending = $event" />
+      <CodexQuestions v-if="active && !store.cachedSnapshot && session.status === 'running' && session.activity?.detected" :session-name="session.name" @handled="refresh()" @pending="questionPending = $event" />
       <form v-if="session.status === 'running'" class="composer" @submit.prevent="send()">
         <div class="mobile-image-drafts"></div>
         <div v-if="files.length || uploadingName" class="file-drafts">
@@ -662,6 +704,7 @@ onBeforeUnmount(() => {
 .message { margin:0 0 24px; line-height:1.75; font-size:var(--reading-size); overflow-wrap:anywhere; user-select:text }
 .message.user { background:#1c2a40; border-radius:14px; padding:12px 14px; }
 .speaker { color:#7dd3fc; font-size:12px; font-weight:600; margin-bottom:8px }
+.completed-at { display:inline-block; margin-left:1em; font-weight:400; color:#aab8cb; font-variant-numeric:tabular-nums; }
 .user .speaker { color:#c4b5fd }
 .markdown :deep(p) { margin:0 0 12px; white-space:pre-wrap }
 .markdown :deep(pre) { background:#060b13; padding:12px; border-radius:8px; overflow-x:auto; white-space:pre; font:calc(var(--reading-size) * .85)/1.6 monospace; margin:12px 0 }

@@ -386,9 +386,10 @@ async function checkCodexWheel(page, modelRequests) {
     await until(async () => {
       const visible = await desktop.locator('.terminal-host').evaluate(host => {
         const term=host.terminal, buffer=term.buffer.active;
+        const screen = host.querySelector('.xterm-screen').getBoundingClientRect();
         return {
           rows:Array.from({length:term.rows}, (_,i)=>buffer.getLine(buffer.viewportY+i)?.translateToString(true) || ''),
-          fits:host.querySelector('.xterm-screen').getBoundingClientRect().right <= host.getBoundingClientRect().right
+          fits:screen.right <= host.getBoundingClientRect().right && host.clientWidth - screen.width < 26 + screen.width / term.cols + 1
         };
       });
       const text=visible.rows.join('').replace(/\s/g,'');
@@ -396,17 +397,23 @@ async function checkCodexWheel(page, modelRequests) {
     });
   }
   await desktop.keyboard.press('Control+u');
+  const wideCols = await desktop.locator('.terminal-host').evaluate(el => el.terminal.cols);
   await desktop.setViewportSize({width:1100,height:760});
   if (inline) {
     const host = desktop.locator('.terminal-host');
     await desktop.getByRole('button', { name: '全文', exact: true }).click();
     const readPosition = () => host.evaluate(el => {
       const b = el.terminal.buffer.active;
-      return { top: b.viewportY, bottom: b.baseY, type: b.type };
+      return { top: b.viewportY, bottom: b.baseY, type: b.type, cols: el.terminal.cols };
     });
+    // The width change requests a fresh tmux snapshot. Do not measure the
+    // wheel against a cached bottom while Codex is redrawing at the new size.
+    let previous;
     await until(async () => {
-      const { top, bottom } = await readPosition();
-      return bottom > 5 && top === bottom;
+      const { top, bottom, cols } = await readPosition();
+      const stable = cols < wideCols && bottom > 5 && top === bottom && bottom === previous;
+      previous = bottom;
+      return stable;
     });
     const initial = await readPosition();
     assert.equal(initial.type, 'normal');

@@ -24,15 +24,17 @@ const { chromium } = require('playwright');
   const msg = (text, role = 'assistant') => event('response_item', { type: 'message', role, content: [{ type: 'output_text', text }] });
   const meta = id => event('session_meta', { id, cwd: project, source: 'cli', title: '会话全文示例' });
   await fs.writeFile(filename, meta(id) + msg('从头核对执行记录', 'user') +
-    event('response_item', { type: 'function_call', name: 'read_sample', arguments: '{"file":"sample.txt"}' }) +
-    Array.from({ length: 1800 }, (_, index) => event('response_item', {
-      type: 'function_call_output', output: '记录 ' + index + ' · ' + '已保存的示例文字。'.repeat(26),
-    })).join('') + msg('首轮执行完毕'));
+    Array.from({ length: 1800 }, (_, index) =>
+      (index % 30 ? '' : msg('核对第 ' + (index / 30 + 1) + ' 组数据。')) +
+      event('response_item', { type: 'function_call', name: 'read_sample', arguments: '{"file":"sample.txt"}' }) +
+      event('response_item', { type: 'function_call_output', output: '记录 ' + index + ' · ' + '已保存的示例文字。'.repeat(26) })
+    ).join('') + msg('首轮执行完毕'));
   await fs.writeFile(path.join(logs, 'rollout-' + otherId + '.jsonl'), meta(otherId) + msg('检查示例报表，看看十二个月的数据是否齐全。', 'user') +
     msg('我会核对月份、重复行和小计。') +
     event('response_item', { type: 'function_call', name: 'read_table', arguments: '{"file":"monthly-sample.csv"}' }) +
     event('response_item', { type: 'function_call_output', output: '月份    记录数\n1–3 月      3\n4–6 月      3\n7–9 月      3\n10–12 月    3' }) +
-    msg('## 核对结果\n\n**十二个月的数据齐全**，每个月各有一条记录。'));
+    msg('## 核对结果\n\n**十二个月的数据齐全**，每个月各有一条记录。\n\n| 季度 | 月数 |\n| --- | --- |\n| 一季度 | 3 |') +
+    JSON.stringify({ type: 'event_msg', timestamp: '2026-09-01T05:16:21Z', payload: { type: 'task_complete', duration_ms: 65000 } }) + '\n');
   const manager = new Manager(12000, 12001);
   clearInterval(manager.activity.timer);
   const s = { name: 'sample-reader', createdAt: '2026-09-01T00:00:00Z', cwd: project, shell: 'codex', status: 'running',
@@ -75,8 +77,14 @@ const { chromium } = require('playwright');
         const t = document.querySelector('.transcript');
         return t?.textContent.includes('从头核对执行记录') && t.textContent.includes('首轮执行完毕');
       });
+      const summaries = pane.locator('summary');
+      assert.equal(await summaries.count(), 60);
+      assert((await summaries.allTextContents()).every(label => label.includes('30 次工具')), 'network pages do not split a batch');
+      await summaries.first().click();
       assert((await content()).includes('read_sample'));
-      assert.equal([...((await content()).matchAll(/记录 \d+ ·/g))].length, 1800);
+      assert.equal([...((await content()).matchAll(/记录 \d+ ·/g))].length, 30);
+      await summaries.first().click();
+      await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
       assert(ranges.length > 1, 'The history spans multiple network pages');
       assert.equal(await page.getByLabel('消息输入', { exact: true }).count(), 0);
       const previousFrames = frames.length;
@@ -85,8 +93,10 @@ const { chromium } = require('playwright');
       await context.setOffline(true);
       assert.equal(await pane.locator('details[open]').count(), 0);
       const field = page.getByLabel('搜索全文');
+      await field.fill('记录 ');
+      await page.waitForFunction(() => document.querySelector('.find span')?.textContent.includes('/1800'));
       await field.fill('记录 105 ·');
-      await pane.locator('mark').waitFor();
+      await pane.getByText('记录 105 ·', {exact:true}).waitFor();
       assert.equal(await pane.locator('mark').textContent(), '记录 105 ·');
       assert(await pane.locator('mark').evaluate(el => {
         const r = el.getBoundingClientRect(), bounds = el.closest('.transcript').getBoundingClientRect();
@@ -140,8 +150,14 @@ const { chromium } = require('playwright');
       await page.locator('.history-search').click();
       await page.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('十二个月的数据齐全'));
       assert(!(await content()).includes('从头核对执行记录'));
-      assert((await content()).includes('## 核对结果'));
-      assert((await content()).includes('**十二个月的数据齐全**'));
+      assert.equal(await pane.locator('h2').innerText(), '核对结果');
+      assert.equal(await pane.locator('strong').innerText(), '十二个月的数据齐全');
+      assert.equal(await pane.locator('table tbody td').first().innerText(), '一季度');
+      assert((await content()).includes('13:16:21 完成 · 用时 1 分 5 秒'));
+      assert(!(await content()).includes('**十二个月'));
+      await page.getByLabel('搜索全文').fill('数据齐全');
+      await pane.locator('strong mark').waitFor();
+      await page.getByLabel('搜索全文').fill('');
       if (process.env.HUB_TRANSCRIPT_PREVIEW && !mobile) {
         await page.setViewportSize({ width: 1160, height: 760 });
         await page.screenshot({ path: process.env.HUB_TRANSCRIPT_PREVIEW });

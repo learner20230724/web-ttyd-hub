@@ -219,9 +219,10 @@ function handleMobileOverlayClick() {
         @select="closeOverlayAfterSelection"
       />
 
-      <MobileTerminal v-if="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="view !== 'answer'" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="currentSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!showCreateDialog && (!isMobile || sidebarCollapsed)"
+      <!-- A view switch removes the reader DOM, not the session's in-flight work. -->
+      <MobileTerminal :active="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="useReader && view !== 'answer'" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="useReader ? currentSize : readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="useReader && !showCreateDialog && (!isMobile || sidebarCollapsed)"
         @show-execution="selectView('full'); navigationOpen ||= $event" @show-terminal="selectView('terminal')" />
-      <TerminalView v-else-if="!showCreateDialog" ref="terminal" :full="runningCodex && view === 'full'" :mobile="isMobile"
+      <TerminalView v-if="!useReader && !showCreateDialog" ref="terminal" :full="runningCodex && view === 'full'" :mobile="isMobile"
         :positions="readingPositions" :font-size="runningCodex ? fullSize : 15" :visible="!isMobile || sidebarCollapsed"
         @ready="terminalReady" @offline="cancelOpening" @compose-files="composeFiles" @create="openDialog()" />
     </div>

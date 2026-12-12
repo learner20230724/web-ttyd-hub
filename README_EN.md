@@ -48,7 +48,11 @@ The desktop uses xterm.js with tmux control mode: retained history and live outp
 
 Connections restore up to 20,000 retained history lines and screen state before streaming raw pane output. ANSI colors, IME, selection/copy and multiline bracketed paste are preserved. Paste does not append Enter. Full-screen applications keep their alternate screen and application mouse behavior. Their application state and the tmux pane geometry remain shared; browser scroll position does not. Discarded or overwritten output cannot be recovered. On phones and desktops, a running Codex session shares one xterm.js instance between Full and Live Terminal. Answers keeps its own reader and composer.
 
-In Full, type `/` for native command hints or `/mod`, Tab, Enter to choose a model. The touch key row sends the same Tab, arrows, Escape and Enter as a keyboard. Ctrl+F or Command+F searches the current screen, scrollback and saved records. Press Escape to return to input. Linux starts new and resumed Codex processes with `--no-alt-screen` to retain local scrollback. Existing processes keep their original display mode.
+In Full, type `/` for native command hints or `/mod`, Tab, Enter to choose a model. The touch key row sends the same Tab, arrows, Escape and Enter as a keyboard. Ctrl+F or Command+F searches the current screen, scrollback and saved records. Keep scrolling above the first terminal row to read earlier records in place. Consecutive tool calls share one expandable summary with failure counts. Search also finds collapsed output. Saved replies include formatted Markdown, completion time in Beijing and duration when available. Press Escape to return to input.
+
+Switching views keeps Answer uploads, attachments and drafts intact. After the terminal accepts a message, its pending receipt survives a reload in the same tab until the matching conversation entry appears. The browser never resends it automatically.
+
+Linux starts new and resumed Codex processes with `--no-alt-screen` to retain local scrollback. Existing processes keep their original display mode.
 
 See [terminal stream architecture and tests](docs/terminal-stream.md). The original authenticated ttyd routes remain available for compatibility.
 

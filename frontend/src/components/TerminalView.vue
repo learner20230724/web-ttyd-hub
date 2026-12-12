@@ -45,6 +45,10 @@ function press(data) {
   term.input(/^[ABCD]$/.test(data) ? '\x1b' + (term.modes.applicationCursorKeysMode ? 'O' : '[') + data : data, true);
 }
 function focus() {
+  if (joined.value) {
+    leaveHistory()
+    terminal()?.scrollToBottom()
+  }
   if (browsing.value) {
     history.value?.close();
     browsing.value = liveMatch.value = false;
@@ -59,18 +63,59 @@ function focus() {
 }
 function openHistory(find = true) {
   if (!props.full || !history.value) return;
+  if (joined.value) leaveHistory();
   browsing.value = true;
   terminal()?.blur();
   history.value.open(find);
 }
-function earlier() {
-  if (!browsing.value && history.value?.hasPages) openHistory(false);
+// Keep the live terminal exactly one viewport high. Reveal the document above
+// it by the unused part of the gesture, in pixels, without resizing the PTY.
+const stage = ref(null), joined = ref(false)
+let joining = 0
+function leaveHistory() {
+  joined.value = false
+  joining = 0
+  if (stage.value) stage.value.scrollTop = 0
+}
+function earlier(delta) {
+  const el = stage.value
+  if (!el || !props.full || browsing.value) return delta
+  if (!joined.value) {
+    if (delta >= 0 || !history.value?.hasPages) return delta
+    history.value.join(terminal())
+    joined.value = true
+    joining = delta
+    nextTick(() => {
+      if (!joined.value || el !== stage.value) return
+      el.scrollTop = el.scrollHeight - el.clientHeight + joining
+      joining = 0
+      if (el.scrollHeight <= el.clientHeight) leaveHistory()
+    })
+    return 0
+  }
+  if (joining) {
+    joining += delta
+    if (joining >= 0) {
+      const rest = joining
+      leaveHistory()
+      return rest
+    }
+    return 0
+  }
+  const top = el.scrollTop + delta
+  const end = el.scrollHeight - el.clientHeight
+  if (top >= end && delta > 0) {
+    leaveHistory()
+    return top - end
+  }
+  el.scrollTop = top
+  return 0
 }
 function shortcut(event) {
   if (!props.full || !props.visible || document.querySelector('.modal-overlay') || event.isComposing) return;
   if (event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey) && !event.altKey) {
     event.preventDefault(); event.stopImmediatePropagation(); openHistory();
-  } else if (browsing.value && event.key === 'Escape') {
+  } else if ((browsing.value || joined.value) && event.key === 'Escape') {
     event.preventDefault(); event.stopImmediatePropagation(); focus();
   }
 }
@@ -85,9 +130,9 @@ watch(() => props.fontSize, size => {
   }
 });
 watch(() => props.visible, visible => { if (visible && !browsing.value) store.markRead(); });
-watch([runningName, () => currentSession.value?.createdAt], () => { browsing.value = liveMatch.value = false; });
+watch([runningName, () => currentSession.value?.createdAt], () => { leaveHistory(); browsing.value = liveMatch.value = false; });
 watch(() => currentSession.value?.codexThreadId, (id, previous) => {
-  if (id !== previous && browsing.value) focus();
+  if (id !== previous && (browsing.value || joined.value)) focus();
 });
 defineExpose({ focus });
 const imagePicker = ref(null), attachments = ref([]), imageUploading = ref(false), attaching = ref(false), imageError = ref('');
@@ -131,7 +176,10 @@ function windowsLoaded(event) {
     term.options.fontSize = props.fontSize;
     frame.contentWindow.resize?.();
     frame.contentWindow.addEventListener('keydown', shortcut, true);
-    stopWindowsScroll = localScroll(frame.contentDocument.body, term, local, earlier);
+    const stopFrame = localScroll(frame.contentDocument.body, term, local, earlier);
+    const stopDocument = localScroll(stage.value, term, local, earlier);
+    const reset = term.onData(() => { if (joined.value) leaveHistory(); });
+    stopWindowsScroll = () => { stopFrame(); stopDocument(); reset.dispose(); };
     term.focus();
   }
   frame.contentDocument?.addEventListener('paste', event => {
@@ -177,7 +225,7 @@ watch(nativeKey, async key => {
   let renderedCompleted = null, renderedContentRevision = null, renderedSnapshot = false;
   const renderQueue = [];
   const confirmedSession = () => !store.cachedSnapshot && nativeKey.value === key;
-  nativeReadGuard = selected => props.visible && !browsing.value && !stopped && ready && renderedSnapshot && confirmedSession() &&
+  nativeReadGuard = selected => props.visible && !browsing.value && !joined.value && !stopped && ready && renderedSnapshot && confirmedSession() &&
     selected.name === name && (selected.createdAt || '') === createdAt &&
     selected.activity?.completed === renderedCompleted &&
     (!selected.activity?.contentRevision || selected.activity.contentRevision === renderedContentRevision) &&
@@ -243,7 +291,7 @@ watch(nativeKey, async key => {
   term.onScroll(() => store.markRead());
   const input = (type, data) => {
     resetWheel();
-    if (send({ type, data })) term.scrollToBottom();
+    if (send({ type, data })) { if (joined.value) leaveHistory(); term.scrollToBottom(); }
   };
   term.onData(data => {
     if (data === '\r') {
@@ -298,7 +346,7 @@ watch(nativeKey, async key => {
     if (start) flushWheel();
     else if (wheelSteps && !wheelFrame) wheelFrame = requestAnimationFrame(flushWheel);
   }
-  const stopLocalScroll = localScroll(element, term, local, earlier);
+  const stopLocalScroll = localScroll(stage.value, term, local, earlier);
   element.addEventListener('wheel', codexWheel, { capture: true, passive: false });
   // Preserve application mouse protocols and normal scrollback. In an
   // unrelated fullscreen program without mouse mode, never inject arrow keys.
@@ -509,17 +557,20 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
       <button v-if="attachments.length && imageError" type="button" :disabled="imageUploading || attaching" @click="attachImages">{{ attaching ? '加入中…' : '加入终端输入区' }}</button>
       <p v-if="imageError" role="alert">{{ imageError }}</p>
     </div>
-    <iframe v-if="windowsSrc" ref="windowsFrame" :inert="browsing" :key="currentSession.createdAt" :src="windowsSrc" class="windows-terminal" title="交互终端 / Interactive terminal" @load="windowsLoaded"></iframe>
-    <div v-else-if="nativeName" ref="host" :inert="browsing" class="terminal-host" :data-view="full ? 'full' : 'terminal'" aria-label="交互终端 / Interactive terminal"></div>
+    <div v-if="runningName" ref="stage" class="terminal-stage">
+      <div v-if="full && runningName" v-show="browsing || joined" class="history" :class="{ 'live-match': liveMatch, joined }"
+        :style="{ '--reading-size': fontSize + 'px' }">
+        <TranscriptReader ref="history" :key="transcriptKey(currentSession)" :session="currentSession" :terminal="source"
+          :active="browsing || joined" :joined="joined" :online="!store.cachedSnapshot" :positions="positions" @live-match="liveMatch = $event" @close="focus" />
+      </div>
+      <iframe v-if="windowsSrc" ref="windowsFrame" :inert="browsing" :key="currentSession.createdAt" :src="windowsSrc" class="windows-terminal" title="交互终端 / Interactive terminal" @load="windowsLoaded"></iframe>
+      <div v-else-if="nativeName" ref="host" :inert="browsing" class="terminal-host" :data-view="full ? 'full' : 'terminal'" aria-label="交互终端 / Interactive terminal"></div>
+    </div>
+    <button v-if="joined" type="button" class="jump-live" @click="focus">↓ 回到最新</button>
     <div v-if="nativeName && connection" class="connection-status" role="status">{{ connection }}</div>
     <div v-if="mobile && runningName" :inert="browsing" class="terminal-keys" role="group" aria-label="终端按键">
       <button v-for="[label,data] in keys" :key="label" type="button" :disabled="!!connection || store.cachedSnapshot"
         @mousedown.prevent @click="press(data)">{{ label }}</button>
-    </div>
-    <div v-if="full && runningName" v-show="browsing" class="history" :class="{ 'live-match': liveMatch }"
-      :style="{ '--reading-size': fontSize + 'px' }">
-      <TranscriptReader ref="history" :key="transcriptKey(currentSession)" :session="currentSession" :terminal="source"
-        :active="browsing" :online="!store.cachedSnapshot" :positions="positions" @live-match="liveMatch = $event" @close="focus" />
     </div>
     <div v-if="!runningName" class="welcome__container">
       <div class="welcome__content">
@@ -548,9 +599,12 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
 .terminal-keys button:active { background:#31587f; }
 .history { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; background:#000; }
 .history.live-match { background:transparent; }
+.terminal-stage { min-height:0; flex:1; position:relative; overflow:hidden; }
+.history.joined { position:relative; inset:auto; display:block; }
+.jump-live { position:absolute; bottom:64px; right:18px; z-index:3; cursor:pointer; background:#1c2939; color:#e1edf9; border:1px solid #3b5169; padding:7px 12px; border-radius:7px; font-size:13px; }
 .terminal-images p { color:#fda4af; font-size:13px; margin-top:6px; }
 .terminal-area { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction:column; overflow: hidden; background: #000; position: relative; }
-.terminal-host { width: 100%; flex:1; height:0; min-width: 0; padding: 8px 4px 4px 8px; box-sizing: border-box; overflow: hidden; }
+.terminal-host { width: 100%; height:100%; min-width: 0; padding: 8px 4px 4px 8px; box-sizing: border-box; overflow: hidden; }
 .terminal-host :deep(.xterm-rows) { contain: layout paint; }
 /* xterm measures 32 copies of each glyph, then spaces the displayed text by
    that measurement. Contextual CJK punctuation spacing makes those copies
@@ -562,7 +616,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
   text-autospace: no-autospace;
   font-feature-settings: "chws" 0, "halt" 0;
 }
-.windows-terminal { width: 100%; flex:1; min-height:0; border: 0; }
+.windows-terminal { display:block; width: 100%; height:100%; min-height:0; border: 0; }
 .connection-status { position: absolute; right: 12px; top: 52px; z-index: 1; background: var(--bg-secondary); color: var(--text-secondary); border-radius: 6px; padding: 6px 10px; font-size: 12px; pointer-events: none; }
 
 .welcome__container {

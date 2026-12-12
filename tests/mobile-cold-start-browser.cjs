@@ -139,6 +139,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '02-cold-start-idle-answer.png') });
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
         await f.page.locator('.history-search').tap();
+        await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
         await f.page.getByText(/TOOL_DETAIL_ONLY_IN_FULL/).waitFor({ timeout: 1000 });
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '03-cold-start-full.png') });
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();

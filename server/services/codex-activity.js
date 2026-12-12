@@ -23,6 +23,7 @@ function message(state, value) {
 
 function dialogueText(text, role) {
   if (typeof text !== 'string' || /^(?:<environment_context>|# AGENTS\.md instructions\b)/.test(text)) return '';
+  if (/^(?:<subagent_notification>|<turn_aborted>|Another language model started to solve this problem and produced a summary of its thinking process\.)/.test(text)) return '';
   // The CLI persists asynchronous question replies in a transport envelope.
   // Its question IDs and JSON are not part of what the user wrote.
   const envelope = role === 'user' && /^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/.exec(text.trim());
@@ -35,9 +36,41 @@ function dialogueText(text, role) {
   return text;
 }
 
+// Some CLI versions write a synthetic final_answer immediately before the
+// compaction record. Match the actual replacement text, never its subject.
+function isCompaction(event, text) {
+  return event.type === 'compacted' && typeof event.payload?.message === 'string' &&
+    Boolean(text?.trim()) && event.payload.message.trimEnd().endsWith(text.trim());
+}
+
+const beijing = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+  hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function completionLabel(event, startedAt) {
+  const p = event.payload, at = Date.parse(event.timestamp);
+  if (!Number.isFinite(at) || p.error || ['failed', 'interrupted', 'cancelled'].includes(p.status)) return '';
+  const start = Number.isFinite(p.started_at) ? p.started_at * 1000 : Date.parse(startedAt);
+  const elapsed = Number.isFinite(p.duration_ms) ? p.duration_ms : at - start;
+  const time = beijing.format(at) + ' 完成';
+  if (!(elapsed >= 0)) return time;
+  const seconds = Math.floor(elapsed / 1000);
+  const parts = [seconds >= 3600 && Math.floor(seconds / 3600) + ' 小时',
+    seconds >= 60 && Math.floor(seconds / 60) % 60 + ' 分', seconds % 60 + ' 秒'];
+  return time + ' · 用时 ' + parts.filter(Boolean).join(' ');
+}
+
 function applyEvent(state, event) {
   const p = event.payload || {};
   const at = event.timestamp;
+  if ([event.channel, p.channel, p.phase].some(v => v === 'analysis' || v === 'summary')) return;
+  if (event.type === 'compacted') {
+    const last = state.messages?.at(-1);
+    if (last?.role === 'assistant' && last.phase === 'final_answer' && !last.completion &&
+        isCompaction(event, last.text)) {
+      state.messages.pop();
+      state.sequence--;
+    }
+    return;
+  }
   const matchesTurn = !p.turn_id || !state.turn || p.turn_id === state.turn;
   if (event.type === 'event_msg') {
     if (p.type === 'task_started' && !(state.busy && state.turn === p.turn_id)) {
@@ -54,7 +87,14 @@ function applyEvent(state, event) {
       if (failed) {
         state.error = typeof p.error === 'string' ? p.error : p.error?.message || state.error || 'Codex 调用失败，请查看全文';
         message(state, { role: 'assistant', text: 'Codex 调用失败：\n\n' + state.error, phase: 'error', timestamp: at });
-      } else if (!interrupted) state.completed = `${at}:${p.turn_id || ''}`;
+      } else if (!interrupted) {
+        state.completed = `${at}:${p.turn_id || ''}`;
+        const last = state.messages?.at(-1);
+        const completion = completionLabel(event, state.startedAt);
+        if (completion && last?.role === 'assistant' && last.phase === 'final_answer' && !last.completion) {
+          state.messages[state.messages.length - 1] = { ...last, completion };
+        }
+      }
     }
     if (matchesTurn && state.busy) {
       if (['exec_approval_request', 'apply_patch_approval_request', 'request_user_input', 'elicitation_request'].includes(p.type)) setPhase(state, 'waiting', at);
@@ -378,4 +418,4 @@ class CodexActivity {
     this.questions.close(); this.usage.close();
   }
 }
-module.exports = { CodexActivity, applyEvent, consumeRollout };
+module.exports = { CodexActivity, applyEvent, consumeRollout, isCompaction, completionLabel };

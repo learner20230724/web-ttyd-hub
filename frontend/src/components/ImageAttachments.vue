@@ -3,7 +3,7 @@ import { ref, onBeforeUnmount } from 'vue'
 import { pastedFiles, splitPastedFiles } from '../utils/clipboard-files.mjs'
 import { untilAbort } from '../utils/request-deadline.mjs'
 import { insertTerminalImages } from '../utils/terminal-images.mjs'
-import { draftKey } from '../utils/session-drafts.mjs'
+import { draftKey, sameDraft } from '../utils/session-drafts.mjs'
 import { hubUrl } from '../utils/base.mjs'
 const props = defineProps({ session: Object, modelValue: { type: Array, default: () => [] }, disabled: Boolean, compact: Boolean, insertIntoTerminal: Boolean, attachUploaded: Function, pasteDocuments: Function, previewTarget: String })
 const emit = defineEmits(['update:modelValue', 'busy', 'error'])
@@ -40,7 +40,7 @@ async function addFiles(files, fromClipboard = false) {
     let documents = []
     if (fromClipboard) {
       const groups = await splitPastedFiles(selected)
-      if (disposed || draftKey(props.session) !== identity) return
+      if (disposed || !sameDraft(identity, draftKey(props.session))) return
       selected = groups.images
       documents = groups.documents
     }
@@ -48,7 +48,7 @@ async function addFiles(files, fromClipboard = false) {
     if (selected.some(file => file.size > 20 * 1024 * 1024)) throw new Error('每张图片最大 20 MB')
     if (selected.some(file => !file.size)) throw new Error('无法读取空图片，请重新选择')
     if (documents.length) {
-      if (!(await props.pasteDocuments(documents, selected)) || disposed || draftKey(props.session) !== identity) return
+      if (!(await props.pasteDocuments(documents, selected)) || disposed || !sameDraft(identity, draftKey(props.session))) return
     }
     timeout = setTimeout(() => request.abort(), 60000)
     if (props.compact) pendingPreviews.value = selected.map(file => ({ url: URL.createObjectURL(file), name: file.name || '图片' }))
@@ -58,12 +58,12 @@ async function addFiles(files, fromClipboard = false) {
       }), request.signal)
       const data = await untilAbort(res.json(), request.signal)
       if (!res.ok) throw new Error(data.error || '图片上传失败')
-      if (disposed || draftKey(props.session) !== identity) return
+      if (disposed || !sameDraft(identity, draftKey(props.session))) return
       if (!props.modelValue.some(item => item.id === data.id)) {
         const item = { id: data.id, name: file.name || '截图' }
         if (props.insertIntoTerminal) {
           try {
-            const receipt = await insertTerminalImages(session, [item], request.signal)
+            const receipt = await insertTerminalImages(props.session, [item], request.signal)
             item.inTerminal = true
             item.insertedAt = receipt.receivedAfter
             item.slot = receipt.imagePosition?.slot
@@ -73,7 +73,7 @@ async function addFiles(files, fromClipboard = false) {
             if (!disposed) emit('error', '未确认图片已加入终端，请先查看全文')
             return
           }
-          if (disposed || draftKey(props.session) !== identity) return
+          if (disposed || !sameDraft(identity, draftKey(props.session))) return
         }
         emit('update:modelValue', [...props.modelValue, item])
       }
@@ -91,7 +91,7 @@ async function addFiles(files, fromClipboard = false) {
     uploading.value = false
     if (!disposed) emit('busy', false)
   }
-  if (!disposed && draftKey(props.session) === identity) batch.submit?.()
+  if (!disposed && sameDraft(identity, draftKey(props.session))) batch.submit?.()
 }
 async function remove(item) {
   if (uploading.value || props.disabled) return

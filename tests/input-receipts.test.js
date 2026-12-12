@@ -41,3 +41,16 @@ test('ordinary, duplicate, delayed and failed sends require their own matching r
   const none = [{ text: 'not received', before: [], receivedAfter: '2026-11-08T00:00:00Z', status: 'uncertain' }];
   assert.equal(reconcileInputs(none, { text: 'terminal screen', activity: { busy: false } }).length, 1);
 });
+
+test('only binding the first thread keeps the unfinished draft on this pane', async () => {
+  const { draftKey, sameDraft } = await import('../frontend/src/utils/session-drafts.mjs');
+  const pane = { name: 'sample', createdAt: '2026-10-07T08:30:00Z' };
+  const key = draftKey(pane), bound = draftKey({ ...pane, codexThreadId:'first' });
+  assert(sameDraft(key, key));
+  assert(sameDraft(key, bound));
+  assert(!sameDraft(bound, key));
+  assert(!sameDraft(bound, draftKey({ ...pane, codexThreadId:'second' })));
+  assert(!sameDraft(key, draftKey({ ...pane, createdAt:'2026-10-07T08:30:01Z', codexThreadId:'first' })));
+  assert(!sameDraft(key, draftKey({ ...pane, name:'other', codexThreadId:'first' })));
+  assert(!sameDraft(bound, undefined));
+});

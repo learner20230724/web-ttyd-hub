@@ -7,7 +7,7 @@ import { untilAbort } from '../utils/request-deadline.mjs'
 import { transcriptKey, transcriptGroups, pageGroup, loadTranscript, loadGroup, storeTranscript } from '../utils/transcript-cache.mjs'
 import { pageHidden } from '../utils/page-visibility.mjs'
 
-const props = defineProps({ session: { type: Object, required: true }, archival: Boolean, terminal: Object, active: { type: Boolean, default: true },
+const props = defineProps({ session: { type: Object, required: true }, archival: Boolean, joined: Boolean, terminal: Object, active: { type: Boolean, default: true },
   online: { type: Boolean, default: true }, positions: Map })
 const emit = defineEmits(['read', 'close', 'live-match'])
 // The parent keys this component by thread. Disk state and responses belong to that mount alone.
@@ -25,6 +25,14 @@ const visible = computed(() => groups.value.length ? pages.value.filter(p => pag
 const query = ref(''), field = ref(null), total = ref(0), index = ref(0), searching = ref(false)
 const match = shallowRef(null), incomplete = ref(false)
 const onTerminal = computed(() => Boolean(match.value?.revealed))
+const guiding = ref(false)
+const guideText = computed(() => {
+  if (!query.value) return '输入一段记得的文字，折叠的工具结果也能找到。'
+  if (searching.value) return '正在查找…'
+  if (!total.value) return '换一个短词，或等更早的记录加载完。'
+  return total.value > 1 ? '点箭头切换匹配处。看完点「回到终端」继续输入。'
+    : '已定位。点「回到终端」继续输入。'
+})
 watch(onTerminal, value => emit('live-match', value))
 const hasPages = computed(() => pages.value.length > 0)
 let results = [], sequence = 0, debounce
@@ -96,6 +104,17 @@ function shortcut(e) {
   field.value?.select()
 }
 window.addEventListener('keydown', shortcut)
+const screen = shallowRef(null)
+function join(term) {
+  section.value = null
+  const buffer = term.buffer.active
+  screen.value = {
+    alternate: buffer.type === 'alternate',
+    rowHeight: term.element?.querySelector('.xterm-screen')?.clientHeight / term.rows,
+    lines: Array.from({ length: Math.min(term.rows, 24) }, (_, i) => buffer.getLine(i)?.translateToString(true).trim() || ''),
+  }
+  if (props.session.activity?.contentRevision !== head.value?.contentRevision) void refresh()
+}
 async function open(find) {
   await nextTick()
   if (stopped || !props.active) return
@@ -107,6 +126,7 @@ async function open(find) {
 }
 function close() {
   remember()
+  guiding.value = false
   query.value = ''
   match.value = null
 }
@@ -126,7 +146,7 @@ function scrolled() {
   if (follow.value) emit('read')
 }
 function remember() {
-  if (props.active && head.value && pane.value) props.positions?.set(key, { top: pane.value.scrollTop, follow: follow.value, section: section.value })
+  if (props.active && !props.joined && head.value && pane.value) props.positions?.set(key, { top: pane.value.scrollTop, follow: follow.value, section: section.value })
 }
 async function bottom() {
   query.value = ''
@@ -194,7 +214,7 @@ async function display(page, direction) {
   if (anchor && groups.value.length) section.value = pageGroup({ start: Number(anchor.dataset.start) })
   if (reset || changedHead || item.text) persist(previous, next, item, direction)
   await nextTick()
-  if (!pane.value) return
+  if (!pane.value || props.joined) return
   if (!query.value && follow.value && !window.getSelection()?.toString()) pane.value.scrollTop = pane.value.scrollHeight
   else if (direction === 'before') pane.value.scrollTop = oldTop + pane.value.scrollHeight - oldHeight
   emit('read')
@@ -282,7 +302,7 @@ const restore = loadTranscript(key, saved?.section).then(async cached => {
   pages.value = cached.pages; head.value = cached.head
   section.value = saved?.section ?? null; follow.value = saved?.follow ?? true
   await nextTick()
-  if (pane.value) pane.value.scrollTop = follow.value ? pane.value.scrollHeight : saved.top
+  if (pane.value && !props.joined) pane.value.scrollTop = follow.value ? pane.value.scrollHeight : saved.top
 }).catch(() => {})
 onMounted(() => {
   if (props.archival || props.terminal) void refresh()
@@ -304,22 +324,27 @@ onBeforeUnmount(() => {
   remember(); stopped = true; revision++; controller?.abort(); olderController?.abort(); clearTimeout(retryTimer)
   window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume)
 })
-defineExpose({ refresh, bottom, hasRead, head, open, close, hasPages })
+defineExpose({ refresh, join, bottom, hasRead, head, open, close, hasPages })
 </script>
 
 <template>
   <template v-if="active">
-  <div class="find">
-    <input ref="field" type="search" aria-label="搜索全文" placeholder="搜索全文" v-model="query"
+  <div v-if="!joined" class="find">
+    <input ref="field" type="search" aria-label="搜索全文" placeholder="搜索全文" v-model="query" :class="{ target: guiding && !total }"
       @keydown.enter.prevent="!$event.isComposing && locate(index + ($event.shiftKey ? -1 : 1))"
       @keydown.esc.stop.prevent="query = ''" />
     <template v-if="query">
       <button type="button" aria-label="清空搜索" @click="query = ''">×</button>
       <span aria-live="polite">{{ searching ? '搜索中…' : total ? (index+1) + '/' + total : '无匹配' }}{{ incomplete || head?.before ? ' · 部分记录' : '' }}</span>
-      <button type="button" aria-label="上一个匹配" :disabled="!total" @click="locate(index-1)">↑</button>
-      <button type="button" aria-label="下一个匹配" :disabled="!total" @click="locate(index+1)">↓</button>
+      <button type="button" aria-label="上一个匹配" :class="{ target: guiding && total > 1 }" :disabled="!total" @click="locate(index-1)">↑</button>
+      <button type="button" aria-label="下一个匹配" :class="{ target: guiding && total > 1 }" :disabled="!total" @click="locate(index+1)">↓</button>
     </template>
-    <button v-if="terminal" type="button" aria-label="回到终端" @click="emit('close')">回到终端</button>
+    <button v-else-if="terminal && !guiding" type="button" @click="guiding = true; field?.focus()">搜索引导</button>
+    <button v-if="terminal" type="button" aria-label="回到终端" :class="{ target: guiding && total === 1 }" @click="emit('close')">回到终端</button>
+  </div>
+  <div v-if="guiding && !joined" class="find guide">
+    <span role="status">{{ guideText }}</span>
+    <button type="button" @click="guiding = false; field?.focus()">退出引导</button>
   </div>
   <template v-if="!onTerminal">
   <div class="live-hit" v-if="match?.start === -1">终端 · {{ match.prefix }}<mark>{{ match.hit }}</mark>{{ match.suffix }}</div>
@@ -328,16 +353,15 @@ defineExpose({ refresh, bottom, hasRead, head, open, close, hasPages })
     <span>{{ groupIndex + 1 }} / {{ groups.length }}</span>
     <button type="button" :disabled="groupIndex === groups.length - 1" @click="turn(groupIndex + 1)">下一段</button>
   </div>
-  <div class="mobile-reading transcript" ref="pane" @wheel="continueToTerminal" data-view="full" role="region" aria-label="会话全文" tabindex="0"
+  <div class="mobile-reading transcript" :class="{ joined }" ref="pane" @wheel="continueToTerminal" data-view="full" role="region" aria-label="会话全文" tabindex="0"
     :data-content-revision="head?.contentRevision" :data-content-completed="head?.completed" @scroll.passive="scrolled">
     <p v-if="head?.before || backfill" class="hint" role="status">{{ online ? '正在载入更早的记录…' : '联网后继续载入更早的记录。' }}</p>
     <p v-if="openingGroup" class="hint" role="status">正在打开本地文字…</p>
-    <TranscriptPage v-for="page in visible" :key="head.source + ':' + page.start" :page="page" :text="page.text"
-      :match="match?.start === page.start ? match : null" />
+    <TranscriptPage :key="head?.source" :pages="visible" :match="match" :screen="joined ? screen : null" />
     <p v-if="!pages.length && !notice" class="hint" role="status">{{ head && !head.before ? '还没有文字记录。' : online ? '正在读取全文…' : '此会话暂无本地全文，联网后自动加载。' }}</p>
     <slot />
   </div>
-  <button v-if="!follow" class="latest" type="button" @click="bottom">↓ 回到最新</button>
+  <button v-if="!joined && !follow" class="latest" type="button" @click="bottom">↓ 回到最新</button>
   <p v-if="notice || cacheFailed" class="hint" role="status">{{ notice || '浏览器未能保存本地副本，当前页仍可阅读。' }}</p>
   </template>
   </template>
@@ -350,7 +374,12 @@ defineExpose({ refresh, bottom, hasRead, head, open, close, hasPages })
 .find button { min-height:32px; max-width:48%; overflow:hidden; text-overflow:ellipsis; padding:6px 9px; font:inherit; color:#c6ddf5; background:#1c2b3f; border-radius:5px; border:0; cursor:pointer; white-space:nowrap; }
 .find input::-webkit-search-cancel-button { display:none }
 .find button:disabled { opacity:.5 }
+.find .target { outline:2px solid #7dd3fc; }
+.guide { color:#dceefa; justify-content:space-between; }
+.guide button { flex:none; }
 .transcript.mobile-reading { flex:1; min-width:0; min-height:0; background:black; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; padding:8px 18px 4px 8px; touch-action:pan-x pan-y pinch-zoom; font:var(--reading-size, 15px)/1.13333333 Menlo, Monaco, Consolas, "Liberation Mono", monospace; text-spacing-trim:space-all; text-autospace:no-autospace; font-feature-settings:"chws" 0, "halt" 0; }
+.transcript.mobile-reading.joined { flex:none; overflow:visible; display:flow-root; padding-bottom:0; }
+.transcript.mobile-reading.joined:has(.sheet:empty) { padding:0; }
 .hint, .sections { font-size:13px; color:var(--text-secondary); padding:6px 12px; }
 .sections { display:flex; align-items:center; justify-content:center; gap:12px; }
 .latest { position:absolute; right:16px; bottom:100px; background:#233650; color:#d9eeff; border:1px solid #405b76; border-radius:8px; padding:7px 12px; cursor:pointer; }

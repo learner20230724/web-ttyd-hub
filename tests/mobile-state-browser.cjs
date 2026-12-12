@@ -236,6 +236,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor({ timeout: 1500 });
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
       await f.page.locator('.history-search').tap();
+      await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
       await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 2300 });
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor({ timeout: 500 });
@@ -254,6 +255,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert(!/TOOL_OUTPUT_FIXTURE|npm run build/.test(await reading.innerText()));
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
       await f.page.locator('.history-search').tap();
+      await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
       await f.page.getByText(/TOOL_OUTPUT_FIXTURE[\s\S]*最终回复：检查完成。/).waitFor({ timeout: 1500 });
       assert.match(await reading.innerText(), /npm run build/);
       assert.equal(await f.page.locator('.message').count(), 0);
@@ -273,6 +275,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
         assert.equal(await activeView.textContent(), full ? '全文' : '回答');
         if (full) {
           await f.page.locator('.history-search').tap();
+          await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
           await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 1000 });
         }
         else {
@@ -285,6 +288,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await activeView.textContent(), '回答');
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
       await f.page.locator('.history-search').tap();
+      await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
       await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor();
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor();
@@ -295,6 +299,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await activeView.textContent(), '回答');
       await otherView.tap();
       await f.page.locator('.history-search').tap();
+      await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
       await f.page.getByText(/保存的执行记录 reader 版本 1/).waitFor({ timeout: 1000 });
       await otherView.tap();
       await f.page.locator('.answer-placeholder').waitFor({ timeout: 1000 });
@@ -311,6 +316,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await f.page.locator('.mobile-output').count(), 0);
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
       await f.page.locator('.history-search').tap();
+      await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
       await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 1000 });
       assert.equal(f.inputs, 0);
     });
@@ -332,6 +338,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await f.page.getByText('旧版误存的终端全文', { exact: true }).count(), 0);
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
       await f.page.locator('.history-search').tap();
+      await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
       await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 1000 });
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       f.answersAvailable(true);
@@ -357,6 +364,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       else {
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
         await f.page.locator('.history-search').tap();
+        await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
         await f.page.getByText(/保存的执行记录 reader 版本 1/).waitFor();
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       }
@@ -398,6 +406,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       assert.equal(await otherView.textContent(), '全文');
       await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
       await f.page.locator('.history-search').tap();
+      await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
       await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor();
       await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await f.page.getByLabel('消息输入').fill('未发送的草稿');
@@ -405,6 +414,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       for (let i = 0; i < 3; i++) {
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
         await f.page.locator('.history-search').tap();
+        await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
         await f.page.getByText(/保存的执行记录 reader 版本 0/).waitFor({ timeout: 500 });
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
         await f.page.getByText('精简回答 reader 版本 0', { exact: true }).waitFor({ timeout: 500 });

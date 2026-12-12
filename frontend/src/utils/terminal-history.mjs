@@ -57,16 +57,25 @@ export function terminalPage(term) {
 // Capture before xterm's mouse protocol can turn a local gesture into remote
 // wheel/arrow reports. Keep fractional trackpad and touchscreen travel.
 export function localScroll(element, term, enabled, earlier) {
-  let remainder = 0, y, time, speed = 0, frame
+  let remainder = 0, x, y, time, speed = 0, frame
   function scroll(pixels) {
-    const height = element.querySelector('.xterm-screen')?.clientHeight / term.rows
+    const height = term.element?.querySelector('.xterm-screen')?.clientHeight / term.rows
     if (!height) return
-    remainder += pixels / height
-    const lines = Math.trunc(remainder)
-    if (!lines) return
-    remainder -= lines
-    if (lines < 0 && !term.buffer.active.viewportY) earlier()
-    else term.scrollLines(lines)
+    if (pixels > 0) pixels = earlier(pixels)
+    if (!pixels) return
+    const top = term.buffer.active.viewportY
+    const distance = pixels + remainder
+    // The portion above the first terminal row belongs to the document.
+    // Do not drop even a fractional trackpad delta at this boundary.
+    if (distance < -top * height) {
+      if (top) term.scrollToTop()
+      remainder = 0
+      earlier(distance + top * height)
+      return
+    }
+    const lines = Math.trunc(distance / height)
+    remainder = distance - lines * height
+    if (lines) term.scrollLines(lines)
   }
   function wheel(event) {
     if (!enabled() || event.ctrlKey || !event.deltaY) return
@@ -77,6 +86,7 @@ export function localScroll(element, term, enabled, earlier) {
   }
   function start(event) {
     cancelAnimationFrame(frame)
+    x = event.touches[0]?.clientX
     y = event.touches.length === 1 && enabled() ? event.touches[0].clientY : undefined
     time = event.timeStamp
     speed = remainder = 0
@@ -84,6 +94,10 @@ export function localScroll(element, term, enabled, earlier) {
   function move(event) {
     if (event.touches.length !== 1 || !enabled()) y = undefined
     if (y === undefined) return
+    if (!speed && Math.abs(event.touches[0].clientX - x) > Math.abs(event.touches[0].clientY - y)) {
+      y = undefined
+      return
+    }
     event.preventDefault()
     event.stopImmediatePropagation()
     const next = event.touches[0].clientY
@@ -102,8 +116,7 @@ export function localScroll(element, term, enabled, earlier) {
       time = now
       speed *= Math.exp(-elapsed / 185)
       scroll(speed * elapsed)
-      const b = term.buffer.active
-      if (speed < 0 ? b.viewportY > 0 : b.viewportY < b.baseY) frame = requestAnimationFrame(glide)
+      frame = requestAnimationFrame(glide)
     }
     frame = requestAnimationFrame(glide)
   }

@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const { stripVTControlCharacters, promisify } = require('node:util');
 const gzip = promisify(require('node:zlib').gzip);
 const { O_RDONLY, O_NOFOLLOW = 0 } = require('node:fs').constants;
-const { applyEvent } = require('./codex-activity');
+const { applyEvent, completionLabel, isCompaction } = require('./codex-activity');
 const { history, THREAD_ID } = require('./codex-history');
 const { currentThread } = require('./session-identity');
 
@@ -25,7 +25,7 @@ function toolText(value) {
   }).filter(Boolean).join('\n');
   return '';
 }
-function recordText(event) {
+function recordText(event, startedAt) {
   const p = event?.payload;
   if (!p || [p.channel, p.phase, event.channel].some(channel => channel === 'analysis' || channel === 'summary')) return '';
   if (event.type === 'response_item') {
@@ -34,7 +34,6 @@ function recordText(event) {
       const state = {};
       applyEvent(state, { type: event.type, payload: { type: p.type, role: p.role, content, phase: p.phase } });
       const text = plain(state.messages?.[0]?.text || '');
-      if (/^(?:<subagent_notification>|<turn_aborted>|Another language model started to solve this problem and produced a summary of its thinking process\.)/.test(text)) return '';
       const attachment = content.some(x => x.type === 'input_image');
       if (!text.trim() && !attachment) return '';
       const label = p.role === 'user' ? '你' : p.phase === 'commentary' || p.channel === 'commentary' ? 'Codex · 工作进展' : 'Codex';
@@ -68,7 +67,7 @@ function recordText(event) {
       const change = item || p;
       return ['文件改动', plain(JSON.stringify(change.changes || {}, null, 2)), plain(change.stdout), plain(change.stderr)].filter(Boolean).join('\n');
     }
-    if (item?.type === 'ContextCompaction') return '已整理会话上下文';
+    if (['task_complete', 'task_completed'].includes(p.type)) return completionLabel(event, startedAt);
     if (['turn_failed', 'error', 'stream_error'].includes(p.type)) return '执行出错\n' + plain(p.message || p.error?.message || p.error);
     if (p.type === 'turn_aborted') return '本轮已中断';
   }
@@ -82,6 +81,7 @@ function recordKind(event) {
     : [p.phase, p.channel].includes('commentary') ? 'progress' : 'answer';
   const item = p.item || p;
   switch (item.type) {
+    case 'task_complete': case 'task_completed': return 'completed';
     case 'CommandExecution': case 'exec_command_end':
       return item.exit_code || item.status === 'failed' ? 'failed' : 'command';
     case 'FileChange': case 'patch_apply_end': return item.status === 'failed' ? 'failed' : 'edit';
@@ -132,11 +132,35 @@ async function cursor(handle, source, offset, stamp) {
 // recently requested ranges between devices, with a fixed process-wide budget.
 const ranges = new Map();
 let cachedBytes = 0;
-async function projectRange(handle, key, start, stop) {
+// A range can end between the generated summary and its compaction event.
+// Look only past accounting events; a normal turn boundary ends the check.
+async function followedByCompaction(handle, start, size, text) {
+  while (start < size) {
+    const end = await forwardEnd(handle, start, size);
+    const chunk = await bytes(handle, start, end);
+    for (let pos = 0; pos < chunk.length;) {
+      const next = chunk.indexOf(10, pos);
+      let row;
+      try { row = JSON.parse(chunk.toString('utf8', pos, next < 0 ? chunk.length : next)); }
+      catch { return false; }
+      if (!['token_usage_record', 'token_count'].includes(row.payload?.type)) return isCompaction(row, text);
+      if (next < 0) break;
+      pos = next + 1;
+    }
+    start = end;
+  }
+  return false;
+}
+async function projectRange(handle, key, start, stop, size) {
   const cached = ranges.get(key);
   if (cached) { ranges.delete(key); ranges.set(key, cached); return cached; }
   const buffer = await bytes(handle, start, stop), rows = [], records = [];
-  let length = 0, model;
+  let length = 0, model, startedAt, candidate, leadingCompaction = false;
+  function removeSummary() {
+    length = records.pop().offset;
+    rows.pop();
+    candidate = null;
+  }
   let end = stop;
   for (let at = 0; at < buffer.length;) {
     const newline = buffer.indexOf(10, at);
@@ -152,9 +176,16 @@ async function projectRange(handle, key, start, stop) {
           const effort = settings.reasoning_effort || settings.effort;
           model = [settings.model, typeof effort === 'string' ? effort : ''].filter(Boolean).join(' · ').slice(0, 120);
         }
-        const text = recordText(event);
+        if (event.type === 'compacted') {
+          if (!records.length) leadingCompaction = true;
+          if (candidate && isCompaction(event, candidate)) removeSummary();
+        }
+        if (event.type === 'event_msg' && event.payload?.type === 'task_started') startedAt = event.timestamp;
+        const text = recordText(event, startedAt);
         if (text) {
-          records.push({ offset: length, kind: recordKind(event) });
+          const kind = recordKind(event);
+          candidate = kind === 'answer' && event.payload.phase === 'final_answer' ? text.slice(text.indexOf('\n') + 1) : null;
+          records.push({ offset: length, kind });
           rows.push(text);
           length += text.length + 2;
         }
@@ -162,7 +193,8 @@ async function projectRange(handle, key, start, stop) {
     }
     at = boundary + 1;
   }
-  const value = { text: rows.join('\n\n'), records, end, model };
+  if (candidate && await followedByCompaction(handle, stop, size, candidate)) removeSummary();
+  const value = { text: rows.join('\n\n'), records, end, model, leadingCompaction };
   value.bytes = value.text.length * 2 + records.length * 80 + 256;
   ranges.set(key, value); cachedBytes += value.bytes;
   while (cachedBytes > 16 * 1024 * 1024 || ranges.size > 2048) {
@@ -179,7 +211,7 @@ async function readTranscript(filename, threadId, { before, after } = {}, expect
   try {
     const stat = await handle.stat();
     if (expectedIdentity && expectedIdentity !== `${stat.dev}:${stat.ino}`) throw stale();
-    const source = digest([threadId, stat.dev, stat.ino, stat.birthtimeMs].join(':'));
+    const source = digest(['v2', threadId, stat.dev, stat.ino, stat.birthtimeMs].join(':'));
     const offset = token === undefined ? stat.size : Number(token.split('.')[0]);
     const stamp = stat.size + '-' + Math.round(stat.mtimeMs * 1000);
     if (token) {
@@ -195,7 +227,8 @@ async function readTranscript(filename, threadId, { before, after } = {}, expect
     while (after ? position < stat.size : position > 0) {
       const from = after ? position : await lineStart(handle, Math.max(0, position - PAGE_BYTES));
       const to = after ? await forwardEnd(handle, position, stat.size) : position;
-      const part = await projectRange(handle, [source, stamp, from, to].join(':'), from, to);
+      const part = await projectRange(handle, [source, stamp, from, to].join(':'), from, to, stat.size);
+      if (after && !chars && part.leadingCompaction) throw stale();
       if (!raw || after) end = part.end;
       if (!raw || !after) start = from;
       if (part.text || part.model) parts.push(part);

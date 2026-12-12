@@ -67,6 +67,7 @@ jobs:
       - run: node tests/session-metadata-browser.cjs
       - run: node tests/codex-transcript-browser.cjs
       - run: node tests/codex-view-browser.cjs
+      - run: node tests/codex-continuity-browser.cjs
       - run: node tests/mobile-local-cache-browser.cjs
       - run: node tests/content-cache-browser.cjs
       - run: node tests/terminal-read-browser.cjs
