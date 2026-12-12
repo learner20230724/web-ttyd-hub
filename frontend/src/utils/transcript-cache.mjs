@@ -65,8 +65,8 @@ export async function loadTranscript(key, section) {
     }
     tx.oncomplete = () => {
       if (!head.result) return resolve(null)
-      const text = new Map(bodies.result.map(p => [p.start, p.text]))
-      resolve({ head: head.result, pages: sizes.result.map(p => ({ ...p, text: text.get(p.start), onDisk: true })) })
+      const bodiesByStart = new Map(bodies.result.map(p => [p.start, p]))
+      resolve({ head: head.result, pages: sizes.result.map(p => ({ ...p, ...bodiesByStart.get(p.start), onDisk: true })) })
     }
     tx.onabort = tx.onerror = () => resolve(null)
   })
@@ -98,8 +98,8 @@ export async function storeTranscript(key, previous, head, page, direction) {
           (direction !== 'before' && saved.after !== previous?.after))) return
       if (direction === 'initial') { pages.delete(range(key)); sizes.delete(range(key)) }
       if (page?.text) {
-        const { start, text, chars, rows } = page
-        pages.put({ start, text }, [key, start])
+        const { start, text, records, chars, rows } = page
+        pages.put({ start, text, records }, [key, start])
         sizes.put({ start, chars, rows }, [key, start])
       }
       const merged = direction === 'before' && saved ? { ...saved, before: head.before }

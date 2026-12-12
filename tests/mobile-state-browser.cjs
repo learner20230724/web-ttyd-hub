@@ -346,7 +346,7 @@ async function fixture(browser, { blockedStorage = false, unavailableAnswers = f
       });
       else {
         await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-        await f.page.getByText(/保存的执行记录 reader/).waitFor();
+        await f.page.getByText(/保存的执行记录 reader 版本 1/).waitFor();
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       }
       await f.page.getByText('精简回答 reader 版本 1', { exact: true }).waitFor({ timeout: 1500 });

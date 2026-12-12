@@ -70,3 +70,31 @@ test('pages back to byte zero, resumes past a split multibyte record and rejects
   await assert.rejects(readTranscript(filename, 'a', { after: newPage.after }), { status: 409 });
   await assert.rejects(readTranscript(filename, 'a', { after: '-1' }), /无效/);
 });
+
+test('preserves true event boundaries, newest model and diff lines without copying the environment', async t => {
+  const { blocksFor, findMatches, searchPattern } = await import('../frontend/src/utils/transcript-blocks.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'transcript-records-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'saved.jsonl');
+  const event = (type, payload) => JSON.stringify({ type, payload }) + '\n';
+  const tool = '日志📝\n\nCodex\n## 工具内的标题\n\n你\n[a].*';
+  await fs.writeFile(file, event('turn_context', { model: 'initial', cwd: 'never project this' }) +
+    row(message('示例')) + row({ type: 'function_call', name: 'exec', arguments: '{"cmd":"npm test"}' }) +
+    row({ type: 'function_call_output', output: tool }) +
+    event('event_msg', { type: 'item_completed', item: { type: 'FileChange',
+      changes: { 'hello.txt': { type: 'update', unified_diff: '@@ -1 +1 @@\n-old\n+new' } } } }) +
+    event('event_msg', { type: 'thread_settings_applied', thread_settings: { model: 'demo', reasoning_effort: 'high', cwd: 'never project this' } }) +
+    event('event_msg', { type: 'exec_command_end', command: 'check', exit_code: 1, stderr: 'bad file' }));
+  const page = await readTranscript(file, 'example');
+  assert.equal(page.model, 'demo · high');
+  assert(!JSON.stringify(page).includes('never project this'));
+  assert.deepEqual(page.records.map(r => r.kind), ['user', 'tool', 'output', 'edit', 'failed']);
+  const blocks = blocksFor(page);
+  assert.equal(blocks.length, 4);
+  assert.equal(blocks[1].label, 'Ran npm test');
+  assert(blocks[1].body.includes(tool));
+  assert.equal(blocks[2].label, 'Edited hello.txt (+1 -1)');
+  assert.match(blocks[3].label, /退出码 1/);
+  assert.equal(findMatches(page.text, searchPattern('[A].*')), 1);
+  assert.equal(findMatches(page.text, searchPattern('[a].*'), 0), page.text.indexOf('[a].*'));
+});

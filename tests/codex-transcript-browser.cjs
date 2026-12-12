@@ -32,7 +32,7 @@ const { chromium } = require('playwright');
     msg('我会核对月份、重复行和小计。') +
     event('response_item', { type: 'function_call', name: 'read_table', arguments: '{"file":"monthly-sample.csv"}' }) +
     event('response_item', { type: 'function_call_output', output: '月份    记录数\n1–3 月      3\n4–6 月      3\n7–9 月      3\n10–12 月    3' }) +
-    msg('十二个月的数据齐全，每个月各有一条记录。'));
+    msg('## 核对结果\n\n**十二个月的数据齐全**，每个月各有一条记录。'));
   const manager = new Manager(12000, 12001);
   clearInterval(manager.activity.timer);
   const s = { name: 'sample-reader', createdAt: '2026-09-01T00:00:00Z', cwd: project, shell: 'codex', status: 'running',
@@ -58,7 +58,7 @@ const { chromium } = require('playwright');
   try {
     for (const mobile of [false, true]) {
       s.createdAt = '2026-09-01T00:00:00Z'; s.codexThreadId = id;
-      const context = await browser.newContext({ viewport: mobile ? { width: 412, height: 915 } : { width: 1440, height: 2800 }, hasTouch: mobile, isMobile: mobile });
+      const context = await browser.newContext({ viewport: mobile ? { width: 412, height: 915 } : { width: 1440, height: 900 }, hasTouch: mobile, isMobile: mobile });
       const page = await context.newPage(); page.setDefaultTimeout(8000);
       const errors = [], ranges = [], frames = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -81,12 +81,25 @@ const { chromium } = require('playwright');
       const top = () => pane.evaluate(el => el.scrollTop);
       const initial = await top(); assert(initial > 2000);
       await context.setOffline(true);
+      assert.equal(await pane.locator('details[open]').count(), 0);
+      const field = page.getByLabel('搜索全文');
+      await field.fill('记录 105 ·');
+      await pane.locator('details[open] mark').waitFor();
+      assert.equal(await pane.locator('mark').textContent(), '记录 105 ·');
+      assert(await pane.locator('mark').evaluate(el => {
+        const r = el.getBoundingClientRect(), bounds = el.closest('.transcript').getBoundingClientRect();
+        return r.top >= bounds.top && r.bottom <= bounds.bottom;
+      }));
+      await field.fill('');
+      await page.getByRole('button', { name: '↓ 回到最新' }).click();
+      assert.equal(await page.getByLabel('消息输入', { exact: true }).inputValue(), '未发送的阅读草稿');
+      const wheelStart = await top();
       await pane.hover();
       await page.mouse.wheel(0, -90);
-      await page.waitForFunction(y => document.querySelector('.transcript').scrollTop < y, initial);
-      const small = initial - await top();
+      await page.waitForFunction(y => document.querySelector('.transcript').scrollTop < y, wheelStart);
+      const small = wheelStart - await top();
       await page.mouse.wheel(0, -850);
-      await page.waitForFunction(y => document.querySelector('.transcript').scrollTop < y - 400, initial - small);
+      await page.waitForFunction(y => document.querySelector('.transcript').scrollTop < y - 400, wheelStart - small);
       await pane.evaluate(el => { el.scrollTop = 0; });
       assert.equal(await top(), 0);
       assert.equal(await page.getByLabel('消息输入', { exact: true }).inputValue(), '未发送的阅读草稿');
@@ -123,12 +136,14 @@ const { chromium } = require('playwright');
       await page.getByRole('button', { name: mobile ? '显示执行过程' : '全文', exact: true }).click();
       await page.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('十二个月的数据齐全'));
       assert(!(await content()).includes('从头核对执行记录'));
+      assert.equal(await pane.locator('strong').textContent(), '十二个月的数据齐全');
+      assert.equal(await pane.locator('h2').textContent(), '核对结果');
       if (process.env.HUB_TRANSCRIPT_PREVIEW && !mobile) {
         await page.setViewportSize({ width: 1160, height: 760 });
         await page.screenshot({ path: process.env.HUB_TRANSCRIPT_PREVIEW });
       }
       assert.deepEqual(errors, []);
-      console.log('PASS', mobile ? '412 x 915' : '1440 x 2800', 'offline wheel', small, 'px, 1800 results, cached reopen, incremental body', Buffer.byteLength(JSON.stringify(wire)), 'bytes, replacement isolation');
+      console.log('PASS', mobile ? '412 x 915' : '1440 x 900', 'offline wheel', small, 'px, 1800 results, cached reopen, incremental body', Buffer.byteLength(JSON.stringify(wire)), 'bytes, replacement isolation');
       await context.close();
     }
     // Cross the browser's long-document threshold. Only the current section is
@@ -177,6 +192,10 @@ const { chromium } = require('playwright');
     await longPage.reload();
     await longPage.getByText(/很长记录的最后一行/).first().waitFor();
     await longPage.context().setOffline(true);
+    await longPage.getByLabel('搜索全文').fill('很长记录的第一行');
+    await longPage.locator('.transcript mark').waitFor();
+    await longPage.getByLabel('搜索全文').fill('');
+    await longPage.getByRole('button', { name: '↓ 回到最新' }).click();
     const prev = longPage.getByRole('button', { name: '上一段' });
     assert(reopened.every(query => query.has('after')), 'A complete cached reload only checks for new records');
     while (await prev.isEnabled()) await prev.click();

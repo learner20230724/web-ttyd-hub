@@ -74,6 +74,22 @@ function recordText(event) {
   }
   return '';
 }
+// Offsets refer only to the existing, filtered public projection. Never
+// serialize raw event payloads into the browser's offline history.
+function recordKind(event) {
+  const p = event.payload;
+  if (p.type === 'message') return p.role === 'user' ? 'user'
+    : [p.phase, p.channel].includes('commentary') ? 'progress' : 'answer';
+  const item = p.item || p;
+  switch (item.type) {
+    case 'CommandExecution': case 'exec_command_end':
+      return item.exit_code || item.status === 'failed' ? 'failed' : 'command';
+    case 'FileChange': case 'patch_apply_end': return item.status === 'failed' ? 'failed' : 'edit';
+    case 'turn_failed': case 'error': case 'stream_error': case 'turn_aborted': return 'error';
+    case 'function_call_output': case 'custom_tool_call_output': return 'output';
+    default: return 'tool';
+  }
+}
 async function bytes(handle, start, end) {
   const buffer = Buffer.allocUnsafe(end - start);
   for (let n = 0; n < buffer.length;) {
@@ -119,7 +135,8 @@ let cachedBytes = 0;
 async function projectRange(handle, key, start, stop) {
   const cached = ranges.get(key);
   if (cached) { ranges.delete(key); ranges.set(key, cached); return cached; }
-  const buffer = await bytes(handle, start, stop), rows = [];
+  const buffer = await bytes(handle, start, stop), rows = [], records = [];
+  let length = 0, model;
   let end = stop;
   for (let at = 0; at < buffer.length;) {
     const newline = buffer.indexOf(10, at);
@@ -129,14 +146,24 @@ async function projectRange(handle, key, start, stop) {
       try { event = JSON.parse(buffer.toString('utf8', at, boundary)); }
       catch { if (newline < 0) end = start + at; }
       if (event) {
+        const settings = event.type === 'turn_context' ? event.payload :
+          event.type === 'event_msg' && event.payload?.type === 'thread_settings_applied' ? event.payload.thread_settings : null;
+        if (typeof settings?.model === 'string') {
+          const effort = settings.reasoning_effort || settings.effort;
+          model = [settings.model, typeof effort === 'string' ? effort : ''].filter(Boolean).join(' · ').slice(0, 120);
+        }
         const text = recordText(event);
-        if (text) rows.push(text);
+        if (text) {
+          records.push({ offset: length, kind: recordKind(event) });
+          rows.push(text);
+          length += text.length + 2;
+        }
       }
     }
     at = boundary + 1;
   }
-  const value = { text: rows.join('\n\n'), end };
-  value.bytes = value.text.length * 2 + 256;
+  const value = { text: rows.join('\n\n'), records, end, model };
+  value.bytes = value.text.length * 2 + records.length * 80 + 256;
   ranges.set(key, value); cachedBytes += value.bytes;
   while (cachedBytes > 16 * 1024 * 1024 || ranges.size > 2048) {
     const [oldest, entry] = ranges.entries().next().value;
@@ -171,17 +198,25 @@ async function readTranscript(filename, threadId, { before, after } = {}, expect
       const part = await projectRange(handle, [source, stamp, from, to].join(':'), from, to);
       if (!raw || after) end = part.end;
       if (!raw || !after) start = from;
-      if (part.text) parts.push(part.text);
+      if (part.text || part.model) parts.push(part);
       raw += to - from; chars += part.text.length;
       position = after ? part.end : from;
       more = Boolean(after && to < stat.size);
       if ((after && part.end < to) || chars >= 96 * 1024 || raw >= 8 * 1024 * 1024 || Date.now() - began >= 75) break;
     }
     if (!after) parts.reverse();
+    const records = [];
+    let offsetChars = 0, model;
+    for (const part of parts) {
+      if (part.model) model = part.model;
+      if (!part.text) continue;
+      for (const r of part.records) records.push({ kind: r.kind, offset: r.offset + offsetChars });
+      offsetChars += part.text.length + 2;
+    }
     const latest = await fs.stat(filename);
     if (latest.dev !== stat.dev || latest.ino !== stat.ino || latest.size < stat.size ||
         (latest.size === stat.size && latest.mtimeMs !== stat.mtimeMs)) throw stale();
-    return { source, start, end, text: parts.join('\n\n'), before: start ? await cursor(handle, source, start, stamp) : null,
+    return { source, start, end, records, model, text: parts.filter(part => part.text).map(part => part.text).join('\n\n'), before: start ? await cursor(handle, source, start, stamp) : null,
       after: await cursor(handle, source, end, stamp), more };
   } finally { await handle.close(); }
 }

@@ -1,11 +1,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import TranscriptPage from './TranscriptPage.vue'
+import { findMatches, searchPattern } from '../utils/transcript-blocks.mjs'
 import { hubUrl } from '../utils/base.mjs'
 import { untilAbort } from '../utils/request-deadline.mjs'
 import { transcriptKey, transcriptGroups, pageGroup, loadTranscript, loadGroup, storeTranscript } from '../utils/transcript-cache.mjs'
 import { pageHidden } from '../utils/page-visibility.mjs'
 
-const props = defineProps({ session: { type: Object, required: true }, archival: Boolean,
+const props = defineProps({ session: { type: Object, required: true }, archival: Boolean, terminal: Object,
   online: { type: Boolean, default: true }, positions: Map })
 const emit = defineEmits(['read'])
 // The parent keys this component by thread. Disk state and responses belong to that mount alone.
@@ -20,6 +22,77 @@ const groups = computed(() => transcriptGroups(pages.value))
 const openingGroup = ref(false)
 const groupIndex = computed(() => section.value === null ? groups.value.length - 1 : Math.max(0, groups.value.indexOf(section.value)))
 const visible = computed(() => groups.value.length ? pages.value.filter(p => pageGroup(p) === groups.value[groupIndex.value]) : pages.value)
+const query = ref(''), field = ref(null), total = ref(0), index = ref(0), searching = ref(false)
+const match = shallowRef(null), incomplete = ref(false)
+let results = [], sequence = 0, debounce
+async function locate(number, token = ++sequence) {
+  if (!total.value) return
+  index.value = (number + total.value) % total.value
+  const result = results.find(r => r.base + r.count > index.value)
+  if (!result) return
+  const { page, base } = result
+  let text = page.text
+  if (text === undefined) {
+    const group = await loadGroup(key, head.value.source, pageGroup(page))
+    if (token !== sequence || stopped) return
+    text = group.find(p => p.start === page.start)?.text
+  }
+  if (!text) { incomplete.value = true; return }
+  const offset = findMatches(text, searchPattern(query.value), index.value - base)
+  if (offset < 0) return
+  if (page.start === -1) {
+    match.value = { start: -1, offset, prefix: text.slice(Math.max(0, offset - 55), offset),
+      hit: text.slice(offset, offset + query.value.length), suffix: text.slice(offset + query.value.length, offset + query.value.length + 55) }
+    return
+  }
+  follow.value = false
+  if (groups.value.length) section.value = pageGroup(page)
+  match.value = { start: page.start, offset, length: query.value.length }
+}
+async function search(token, previous) {
+  const pattern = searchPattern(query.value)
+  const rows = []
+  let count = 0, loaded, group, selected
+  const live = props.terminal?.bufferText?.()
+  const sources = live ? [...pages.value, { start: -1, text: live }] : pages.value
+  for (const page of sources) {
+    if (page.text === undefined && group !== pageGroup(page)) {
+      group = pageGroup(page)
+      loaded = new Map((await loadGroup(key, head.value.source, group)).map(p => [p.start, p.text]))
+    }
+    if (stopped || token !== sequence) return
+    const text = page.text ?? loaded?.get(page.start)
+    if (!text) { incomplete.value = true; continue }
+    const n = findMatches(text, pattern)
+    if (n) {
+      if (previous?.start === page.start && text.slice(previous.offset, previous.offset + query.value.length).toLowerCase() === query.value.toLowerCase()) selected = count + findMatches(text.slice(0, previous.offset), pattern)
+      rows.push({ page, base: count, count: n })
+      count += n
+    }
+    if (page.chars > 64000) await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  if (stopped || token !== sequence) return
+  results = rows; total.value = count; searching.value = false
+  if (selected !== undefined) index.value = selected
+  else if (count) await locate(count - 1, token)
+  else match.value = null
+}
+watch([query, pages, () => props.terminal], ([value], [old]) => {
+  clearTimeout(debounce)
+  const token = ++sequence
+  if (old !== value || match.value?.start === -1) match.value = null
+  results = []; total.value = 0; incomplete.value = false
+  searching.value = Boolean(value)
+  if (value) debounce = setTimeout(() => search(token, match.value), 140)
+})
+function shortcut(e) {
+  if (e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey ||
+      (!props.archival && document.querySelector('.modal-overlay'))) return
+  e.preventDefault()
+  field.value?.focus()
+  field.value?.select()
+}
+window.addEventListener('keydown', shortcut)
 function latest() {
   const el = pane.value
   return el && el.scrollHeight - el.scrollTop - el.clientHeight <= 2 && groupIndex.value >= groups.value.length - 1
@@ -33,6 +106,7 @@ function remember() {
   if (head.value && pane.value) props.positions?.set(key, { top: pane.value.scrollTop, follow: follow.value, section: section.value })
 }
 async function bottom() {
+  query.value = ''
   section.value = null
   follow.value = true
   await nextTick()
@@ -43,7 +117,7 @@ function trimPages() {
   if (!groups.value.length) return
   const current = groups.value[groupIndex.value]
   for (const page of pages.value) {
-    if (page.onDisk && pageGroup(page) !== current) page.text = undefined
+    if (page.onDisk && pageGroup(page) !== current) { page.text = undefined; page.records = undefined }
   }
 }
 watch(visible, async (items, _, onCleanup) => {
@@ -54,8 +128,8 @@ watch(visible, async (items, _, onCleanup) => {
   openingGroup.value = true
   const restored = await loadGroup(key, head.value.source, groups.value[groupIndex.value])
   if (!current || stopped) return
-  const byStart = new Map(restored.map(p => [p.start, p.text]))
-  for (const page of items) if (page.text === undefined) page.text = byStart.get(page.start)
+  const byStart = new Map(restored.map(p => [p.start, p]))
+  for (const page of items) if (page.text === undefined) Object.assign(page, byStart.get(page.start))
   openingGroup.value = false
   if (items.some(p => p.text === undefined)) void refresh(true, true)
   else pages.value = pages.value.slice()
@@ -79,9 +153,10 @@ function persist(previous, next, page, direction) {
 async function display(page, direction) {
   const previous = head.value, oldHeight = pane.value?.scrollHeight || 0, oldTop = pane.value?.scrollTop || 0
   const box = pane.value?.getBoundingClientRect()
-  const anchor = !follow.value && !groups.value.length && box && document.elementFromPoint(box.left + 20, box.top + 16)?.closest('pre[data-start]')
+  const anchor = !follow.value && !groups.value.length && box && document.elementFromPoint(box.left + 20, box.top + 16)?.closest('[data-start]')
   const reset = direction === 'initial'
-  const next = { source: page.source, before: direction === 'after' ? previous.before : page.before,
+  const model = direction === 'before' ? previous?.model || page.model : page.model || (reset ? undefined : previous?.model)
+  const next = { source: page.source, model, before: direction === 'after' ? previous.before : page.before,
     after: direction === 'before' ? previous.after : page.after,
     etag: direction === 'before' ? previous.etag : page.etag,
     completed: direction === 'before' ? previous.completed : page.completed,
@@ -89,7 +164,7 @@ async function display(page, direction) {
   const changedHead = !previous || Object.keys(next).some(k => next[k] !== previous[k])
   // Old Hub versions can still serve a single text document during a rolling update.
   if (reset && !page.after && pages.value.length === 1 && pages.value[0].text === page.text && !changedHead) return
-  const item = { start: page.start || 0, text: page.text, chars: page.text.length, rows: (page.text.match(/\n/g)?.length || 0) + 1 }
+  const item = { start: page.start || 0, text: page.text, records: page.records, chars: page.text.length, rows: (page.text.match(/\n/g)?.length || 0) + 1 }
   if (reset) pages.value = item.text ? [item] : []
   else if (item.text) pages.value = direction === 'before' ? [item, ...pages.value] : [...pages.value, item]
   head.value = next
@@ -97,7 +172,7 @@ async function display(page, direction) {
   if (reset || changedHead || item.text) persist(previous, next, item, direction)
   await nextTick()
   if (!pane.value) return
-  if (follow.value && !window.getSelection()?.toString()) pane.value.scrollTop = pane.value.scrollHeight
+  if (!query.value && follow.value && !window.getSelection()?.toString()) pane.value.scrollTop = pane.value.scrollHeight
   else if (direction === 'before') pane.value.scrollTop = oldTop + pane.value.scrollHeight - oldHeight
   emit('read')
 }
@@ -197,6 +272,8 @@ function resume() { if (props.archival && !pageHidden()) void refresh() }
 window.addEventListener('online', resume)
 document.addEventListener('visibilitychange', resume)
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', shortcut)
+  clearTimeout(debounce); sequence++
   remember(); stopped = true; revision++; controller?.abort(); olderController?.abort(); clearTimeout(retryTimer)
   window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume)
 })
@@ -204,6 +281,19 @@ defineExpose({ refresh, bottom, hasRead, head })
 </script>
 
 <template>
+  <div class="find">
+    <input ref="field" type="search" aria-label="搜索全文" placeholder="搜索全文" v-model="query"
+      @keydown.enter.prevent="!$event.isComposing && locate(index + ($event.shiftKey ? -1 : 1))"
+      @keydown.esc.stop.prevent="query = ''" />
+    <template v-if="query">
+      <button type="button" aria-label="清空搜索" @click="query = ''">×</button>
+      <span aria-live="polite">{{ searching ? '搜索中…' : total ? (index+1) + '/' + total : '无匹配' }}{{ incomplete || head?.before ? ' · 部分记录' : '' }}</span>
+      <button type="button" aria-label="上一个匹配" :disabled="!total" @click="locate(index-1)">↑</button>
+      <button type="button" aria-label="下一个匹配" :disabled="!total" @click="locate(index+1)">↓</button>
+    </template>
+    <slot name="actions" v-else :model="head?.model" />
+  </div>
+  <div class="live-hit" v-if="match?.start === -1">终端 · {{ match.prefix }}<mark>{{ match.hit }}</mark>{{ match.suffix }}</div>
   <div v-if="groups.length > 1" class="sections">
     <button type="button" :disabled="groupIndex === 0" @click="turn(groupIndex - 1)">上一段</button>
     <span>{{ groupIndex + 1 }} / {{ groups.length }}</span>
@@ -213,7 +303,8 @@ defineExpose({ refresh, bottom, hasRead, head })
     :data-content-revision="head?.contentRevision" :data-content-completed="head?.completed" @scroll.passive="scrolled">
     <p v-if="head?.before || backfill" class="hint" role="status">{{ online ? '正在载入更早的记录…' : '联网后继续载入更早的记录。' }}</p>
     <p v-if="openingGroup" class="hint" role="status">正在打开本地文字…</p>
-    <pre v-for="page in visible" :key="page.start" :data-start="page.start" class="mobile-output">{{ page.text }}</pre>
+    <TranscriptPage v-for="page in visible" :key="head.source + ':' + page.start" :page="page" :text="page.text"
+      :match="match?.start === page.start ? match : null" />
     <p v-if="!pages.length && !notice" class="hint" role="status">{{ head && !head.before ? '还没有文字记录。' : online ? '正在读取全文…' : '此会话暂无本地全文，联网后自动加载。' }}</p>
     <slot />
   </div>
@@ -222,8 +313,13 @@ defineExpose({ refresh, bottom, hasRead, head })
 </template>
 
 <style scoped>
-.transcript { flex:1; min-width:0; min-height:0; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; padding:16px; touch-action:pan-x pan-y pinch-zoom; }
-.mobile-output { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 1.5em; font:var(--reading-size, 16px)/1.6 ui-monospace, monospace; color:var(--text-primary); user-select:text; }
+.live-hit { font:14px/1.3 monospace; padding:6px 10px; background:#151e2b; color:white; overflow-wrap:anywhere; }
+.find { display:flex; align-items:center; gap:6px; background:#0b1019; padding:4px 10px; font-size:13px; color:#a8bfd8; }
+.find input { flex:1; min-width:0; border:none; outline-offset:1px; background:transparent; color:white; font:inherit; padding:7px 3px; }
+.find button, .find :slotted(button) { min-height:32px; max-width:48%; overflow:hidden; text-overflow:ellipsis; padding:6px 9px; font:inherit; color:#c6ddf5; background:#1c2b3f; border-radius:5px; border:0; cursor:pointer; white-space:nowrap; }
+.find input::-webkit-search-cancel-button { display:none }
+.find button:disabled { opacity:.5 }
+.transcript.mobile-reading { flex:1; min-width:0; min-height:0; background:black; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; padding:8px 18px 4px 8px; touch-action:pan-x pan-y pinch-zoom; font:var(--reading-size, 15px)/1.13333333 Menlo, Monaco, Consolas, "Liberation Mono", monospace; text-spacing-trim:space-all; text-autospace:no-autospace; font-feature-settings:"chws" 0, "halt" 0; }
 .hint, .sections { font-size:13px; color:var(--text-secondary); padding:6px 12px; }
 .sections { display:flex; align-items:center; justify-content:center; gap:12px; }
 .latest { position:absolute; right:16px; bottom:100px; background:#233650; color:#d9eeff; border:1px solid #405b76; border-radius:8px; padding:7px 12px; cursor:pointer; }

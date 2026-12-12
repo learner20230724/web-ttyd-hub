@@ -38,8 +38,9 @@ watch(viewKey, key => {
 }, { immediate: true, flush: 'sync' });
 const readingPositions = new Map();
 const readingRefresh = ref(0);
-const liveTerminal = ref(false);
-watch([viewKey, () => selected.value?.status, () => selected.value?.codexThreadId], () => { liveTerminal.value = false; }, { flush: 'sync' });
+// The thread can be discovered after launch. Only a different Hub session
+// (name + creation time) has its own view preference.
+const liveTerminal = computed(() => sessionChoice.value === 'terminal' && selected.value?.status === 'running');
 const view = computed(() => {
   if (liveTerminal.value) return 'terminal';
   if (!isMobile && !codexSelected.value) return 'full';
@@ -51,8 +52,7 @@ const useReader = computed(() => isMobile || (view.value !== 'terminal' && (code
 function selectView(next) {
   const key = viewKey.value;
   if (!key) return;
-  liveTerminal.value = next === 'terminal';
-  if (liveTerminal.value) { if (isMobile) navigationOpen.value = true; return; }
+  if (next === 'terminal' && isMobile) navigationOpen.value = true;
   sessionChoice.value = next;
   try {
     localStorage.setItem(key, next);
@@ -67,9 +67,14 @@ async function composeFiles(files, images) {
   await nextTick();
   if (draftKey(selected.value) === identity) reader.value?.composeFiles(files, images);
 }
+const fullSize = ref(Math.min(24, Math.max(8, Number(savedReading.fullSize) || 15)));
 const readingSize = ref(Number.isFinite(savedReading.fontSize) ? Math.max(4, Math.min(24, savedReading.fontSize)) : 16);
-watch(readingSize, fontSize => {
-  try { localStorage.setItem(readingKey, JSON.stringify({ ...savedReading, fontSize })); } catch {}
+const currentSize = computed({
+  get: () => view.value === 'full' && codexSelected.value ? fullSize.value : readingSize.value,
+  set: size => { if (view.value === 'full' && codexSelected.value) fullSize.value = Math.max(8, size); else readingSize.value = size; }
+});
+watch([readingSize, fullSize], ([fontSize, fullSize]) => {
+  try { localStorage.setItem(readingKey, JSON.stringify({ ...savedReading, fontSize, fullSize })); } catch {}
 });
 
 if (isMobile) sidebarCollapsed.value = true;
@@ -153,8 +158,8 @@ function handleMobileOverlayClick() {
         <button v-if="!isMobile && codexSelected && selected?.status === 'running'" type="button" class="reading-control terminal-choice"
           :class="{ selected: liveTerminal }" aria-label="实时终端" :aria-current="liveTerminal ? 'true' : undefined" title="打开实时终端" @click="selectView('terminal')">实时终端</button>
         <template v-if="useReader">
-          <button type="button" class="reading-control" aria-label="缩小字体" :disabled="readingSize <= 4" @click="readingSize = Math.max(4, readingSize - 1)">A−</button>
-          <button type="button" class="reading-control" aria-label="放大字体" :disabled="readingSize >= 24" @click="readingSize = Math.min(24, readingSize + 1)">A+</button>
+          <button type="button" class="reading-control" aria-label="缩小字体" :disabled="currentSize <= (view === 'full' && codexSelected ? 8 : 4)" @click="currentSize = Math.max(4, currentSize - 1)">A−</button>
+          <button type="button" class="reading-control" aria-label="放大字体" :disabled="currentSize >= 24" @click="currentSize = Math.min(24, currentSize + 1)">A+</button>
         </template>
       </div>
     </header>
@@ -174,7 +179,7 @@ function handleMobileOverlayClick() {
         @select="closeOverlayAfterSelection"
       />
 
-      <MobileTerminal v-if="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="view !== 'answer'" :live-screen="liveTerminal" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!showCreateDialog && (!isMobile || sidebarCollapsed)"
+      <MobileTerminal v-if="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="view !== 'answer'" :live-screen="liveTerminal" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="currentSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!showCreateDialog && (!isMobile || sidebarCollapsed)"
         @show-execution="selectView('full'); navigationOpen ||= $event" @show-terminal="selectView('terminal')" />
       <TerminalView v-else-if="!showCreateDialog" @compose-files="composeFiles" @create="openDialog()" />
     </div>

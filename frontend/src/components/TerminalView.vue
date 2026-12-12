@@ -15,6 +15,7 @@ import { pageOwnsPaste } from '../utils/page-paste.mjs';
 import { loadContent, peekContent, saveContent } from '../utils/session-content.mjs';
 import { terminalCache, validSnapshot, applyTerminalDelta, encodeTerminalBytes, decodeTerminalBytes } from '../utils/terminal-cache.mjs';
 
+const props = defineProps({ embedded: Boolean })
 const store = useSessionStore();
 const emit = defineEmits(['create', 'compose-files']);
 const currentSession = computed(() => store.sessions.find(s => s.name === store.current));
@@ -25,6 +26,20 @@ const nativeKey = computed(() => nativeName.value ? JSON.stringify([nativeName.v
 const windowsSrc = computed(() => store.platform === 'win32' && runningName.value && !store.cachedSnapshot
   ? hubUrl(`/terminal/${encodeURIComponent(runningName.value)}`) : null);
 const host = ref(null);
+// Read the already rendered terminal on demand. Never send search keystrokes
+// or scrolling instructions to the process, or save transient menus to disk.
+function bufferText() {
+  const buffer = host.value?.terminal?.buffer.active;
+  if (!buffer) return '';
+  const lines = [];
+  for (let n = 0; n < buffer.length; n++) {
+    const line = buffer.getLine(n);
+    if (line?.isWrapped && lines.length) lines[lines.length - 1] += line.translateToString(true);
+    else if (line) lines.push(line.translateToString(true));
+  }
+  return lines.join('\n');
+}
+defineExpose({ bufferText });
 const imagePicker = ref(null), attachments = ref([]), imageUploading = ref(false), attaching = ref(false), imageError = ref('');
 const canAttach = computed(() => currentSession.value?.shell === 'codex' || currentSession.value?.activity?.detected);
 watch(() => draftKey(currentSession.value), () => { attachments.value = []; imageError.value = ''; imageUploading.value = false; });
@@ -54,7 +69,7 @@ function pasteDocuments(documents, images) {
 const connection = ref('');
 const windowsReady = ref(false);
 let nativeReadGuard = () => false;
-const releaseReadGuard = store.setReadGuard(selected => store.platform === 'win32'
+const releaseReadGuard = props.embedded ? () => {} : store.setReadGuard(selected => store.platform === 'win32'
   ? false // An iframe load cannot prove which completion reached its renderer.
   : nativeReadGuard(selected));
 watch(windowsSrc, () => { windowsReady.value = false; });
@@ -246,7 +261,7 @@ watch(nativeKey, async key => {
     if (!element.contains(event.target) && canAttach.value && pageOwnsPaste(event)) paste(event);
   };
   element.addEventListener('paste', paste, true);
-  window.addEventListener('paste', pasteFromPage);
+  if (!props.embedded) window.addEventListener('paste', pasteFromPage);
   const observer = new ResizeObserver(measure);
   observer.observe(element);
   // Font loading, zoom and display changes can alter the cell size even when
@@ -409,7 +424,7 @@ onBeforeUnmount(() => { revision++; dispose(); releaseReadGuard(); });
 
 <template>
   <div class="terminal-area">
-    <div v-if="runningName && canAttach" class="terminal-images">
+    <div v-if="!embedded && runningName && canAttach" class="terminal-images">
       <FilePicker :key="'files' + draftKey(currentSession)" :session="currentSession" :disabled="store.cachedSnapshot || attaching || imageUploading" @select="emit('compose-files', $event)" />
       <ImageAttachments ref="imagePicker" :key="draftKey(currentSession)" v-model="attachments" :session="currentSession" :paste-documents="pasteDocuments" :attach-uploaded="attachImages" :disabled="store.cachedSnapshot || attaching" @busy="imageUploading = $event" @error="imageError = $event" />
       <button v-if="attachments.length && imageError" type="button" :disabled="imageUploading || attaching" @click="attachImages">{{ attaching ? '加入中…' : '加入终端输入区' }}</button>
