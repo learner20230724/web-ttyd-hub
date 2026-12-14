@@ -34,6 +34,9 @@ async function exercise(browser, url, mobile, alternate) {
   await page.locator('.reading-views button').last().click();
   await fetched;
   const host = page.locator('.terminal-host'), jump = page.locator('.jump-live');
+  // A fast socket can paint the first frame while the session drawer is
+  // still sliding across the draft. Start hit-testing once it has cleared.
+  if (mobile) await page.waitForFunction(() => document.querySelector('.sidebar.collapsed')?.getBoundingClientRect().right <= 0);
   await page.waitForFunction(() => document.querySelector('.terminal-host')?.terminal?.options.disableStdin === false);
   await host.evaluate(async (el, alt) => {
     const term = window.original = el.terminal;
