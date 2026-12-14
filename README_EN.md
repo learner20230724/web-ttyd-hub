@@ -44,7 +44,7 @@ Configuration: `HOST` defaults to `0.0.0.0` in code, overridden to `127.0.0.1` i
 
 ## Native terminal scrolling
 
-The desktop uses xterm.js with tmux control mode: retained history and live output share one terminal, with no separate History button or preview panel. Each browser scrolls independently without entering shared tmux copy mode or injecting arrow keys. Output continues while reading; typing or pasting returns to the bottom.
+The desktop uses xterm.js with tmux control mode. Each browser scrolls independently without entering shared tmux copy mode or injecting arrow keys. In Codex Full view, scroll up to read earlier output while the live composer stays in place. You can edit a multiline draft and use Tab completion while reading. Scroll down, click the return bar, or press Esc on the keyboard or phone key strip to return to the latest output. At the bottom, Esc goes to Codex as usual.
 
 Connections restore up to 20,000 retained history lines and screen state before streaming raw pane output. ANSI colors, IME, selection/copy and multiline bracketed paste are preserved. Paste does not append Enter. Full-screen applications keep their alternate screen and application mouse behavior. Their application state and the tmux pane geometry remain shared; browser scroll position does not. Discarded or overwritten output cannot be recovered. On phones and desktops, a running Codex session shares one xterm.js instance between Full and Live Terminal. Answers keeps its own reader and composer.
 

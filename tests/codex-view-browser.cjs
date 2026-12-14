@@ -100,8 +100,10 @@ const path = require('node:path');
       assert.deepEqual(inputs, []);
       await host.hover(); await page.mouse.wheel(0, -150);
       await page.waitForFunction(() => {
-        const b = document.querySelector('.terminal-host').terminal.buffer.active;
-        return b.viewportY < b.baseY;
+        const host = document.querySelector('.terminal-host'), b = host.terminal.buffer.active;
+        const box = host.querySelector('.xterm-screen').getBoundingClientRect();
+        const line = document.elementFromPoint(box.left + 14, box.top + 8)?.closest('.terminal-row');
+        return line && line.textContent.trim() === b.getLine(b.baseY - Math.ceil(142 * host.terminal.rows / box.height)).translateToString(true);
       });
       await page.keyboard.press('Control+f');
       await page.getByLabel('搜索全文').fill('SYNTHETIC_15');

@@ -106,6 +106,33 @@ const { until, pause } = require('./terminal-fixture.cjs');
     terminals.hold(false);
     await until(() => manager.sync.snapshot().read.reader.contentRevision === 'r2');
     assert.equal(readWrites, beforeRevision + 1);
+    // Full keeps xterm itself at the live cursor, so its buffer position
+    // alone cannot prove the new result is visible to the reader.
+    await page.locator('.reading-views button').last().click();
+    await page.locator('.terminal-host').hover();
+    await page.mouse.wheel(0,-100);
+    const jump = page.locator('.jump-live');
+    await jump.waitFor();
+    const passage = () => page.locator('.terminal-stage').evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const line = document.elementFromPoint(r.left + 14, r.top + 50).closest('.terminal-row');
+      return [line.textContent.trim(), line.getBoundingClientRect().top - r.top];
+    });
+    const frozen = await passage();
+    assert.match(frozen[0], /SYNTHETIC/);
+    session.activity = { ...session.activity, completed:'t5', contentRevision:'r3' };
+    manager.emit('session:activity', session);
+    await until(() => terminals.snapshots.some(s => s.completed === 't5'));
+    await page.setViewportSize({width:1060,height:720});
+    await page.waitForFunction(() => {
+      const b = document.querySelector('.terminal-host').terminal.buffer.active;
+      return b.getLine(b.length - 1)?.translateToString(true).includes('FINAL_t5');
+    });
+    await pause(160);
+    assert.deepEqual(await passage(), frozen);
+    assert.equal(manager.sync.snapshot().read.reader.completed, 't4');
+    await jump.click();
+    await until(() => manager.sync.snapshot().read.reader.completed === 't5');
     assert.deepEqual(errors, []);
     console.log('PASS: lazy renderer and cached t1 cannot read fresh t2; authoritative render/checkpoint and scrolling to latest acknowledge exactly the displayed completion');
   } finally {

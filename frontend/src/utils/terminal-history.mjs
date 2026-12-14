@@ -56,31 +56,13 @@ export function terminalPage(term) {
 
 // Capture before xterm's mouse protocol can turn a local gesture into remote
 // wheel/arrow reports. Keep fractional trackpad and touchscreen travel.
-export function localScroll(element, term, enabled, earlier) {
-  let remainder = 0, x, y, time, speed = 0, frame
-  function scroll(pixels) {
-    const height = term.element?.querySelector('.xterm-screen')?.clientHeight / term.rows
-    if (!height) return
-    if (pixels > 0) pixels = earlier(pixels)
-    if (!pixels) return
-    const top = term.buffer.active.viewportY
-    const distance = pixels + remainder
-    // The portion above the first terminal row belongs to the document.
-    // Do not drop even a fractional trackpad delta at this boundary.
-    if (distance < -top * height) {
-      if (top) term.scrollToTop()
-      remainder = 0
-      earlier(distance + top * height)
-      return
-    }
-    const lines = Math.trunc(distance / height)
-    remainder = distance - lines * height
-    if (lines) term.scrollLines(lines)
-  }
+export function localScroll(element, term, enabled, scroll) {
+  let x, y, time, speed = 0, frame
   function wheel(event) {
     if (!enabled() || event.ctrlKey || !event.deltaY) return
     event.preventDefault()
     event.stopImmediatePropagation()
+    cancel()
     if (event.deltaMode === 0) scroll(event.deltaY)
     else scroll(event.deltaY * (event.deltaMode === 1 ? element.clientHeight / term.rows : element.clientHeight))
   }
@@ -89,7 +71,7 @@ export function localScroll(element, term, enabled, earlier) {
     x = event.touches[0]?.clientX
     y = event.touches.length === 1 && enabled() ? event.touches[0].clientY : undefined
     time = event.timeStamp
-    speed = remainder = 0
+    speed = 0
   }
   function move(event) {
     if (event.touches.length !== 1 || !enabled()) y = undefined
@@ -107,24 +89,25 @@ export function localScroll(element, term, enabled, earlier) {
     time = event.timeStamp
   }
   function end(event) {
-    if (y === undefined || event.timeStamp - time > 80) return
+    if (y === undefined) return
     y = undefined
+    if (event.timeStamp - time > 80) return
     time = performance.now()
     function glide(now) {
       if (!enabled() || Math.abs(speed) < .05) return
       const elapsed = Math.max(0, now - time)
       time = now
       speed *= Math.exp(-elapsed / 185)
-      scroll(speed * elapsed)
-      frame = requestAnimationFrame(glide)
+      if (scroll(speed * elapsed)) frame = requestAnimationFrame(glide)
     }
     frame = requestAnimationFrame(glide)
   }
   const cancel = () => { cancelAnimationFrame(frame); y = undefined }
   const handlers = { wheel, touchstart:start, touchmove:move, touchend:end, touchcancel:cancel, keydown:cancel }
   for (const [type, handler] of Object.entries(handlers)) element.addEventListener(type, handler, { capture:true, passive:false })
-  return () => {
-    cancelAnimationFrame(frame)
+  function dispose() {
+    cancel()
     for (const [type, handler] of Object.entries(handlers)) element.removeEventListener(type, handler, true)
   }
+  return { cancel, dispose }
 }

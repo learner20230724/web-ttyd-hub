@@ -20,6 +20,19 @@ function color(value, bold = false) {
   return rgb(level, level, level);
 }
 
+export function ansiStyle(state) {
+  let fg = state.fg == null ? foreground : color(state.fg, state.bold);
+  let bg = state.bg == null ? background : color(state.bg);
+  if (state.inverse) [fg, bg] = [bg, fg];
+  const style = { color: fg, backgroundColor: bg };
+  if (state.bold) style.fontWeight = '700';
+  if (state.dim) style.opacity = '0.5';
+  if (state.italic) style.fontStyle = 'italic';
+  const decorations = [state.underline && 'underline', state.overline && 'overline', state.strike && 'line-through'].filter(Boolean);
+  if (decorations.length) style.textDecorationLine = decorations.join(' ');
+  return style;
+}
+
 export function ansiToRuns(input) {
   const runs = [];
   let state = {};
@@ -27,15 +40,7 @@ export function ansiToRuns(input) {
   function append(text) {
     text = text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
     if (!text) return;
-    let fg = state.fg == null ? foreground : color(state.fg, state.bold);
-    let bg = state.bg == null ? background : color(state.bg);
-    if (state.inverse) [fg, bg] = [bg, fg];
-    const style = { color: fg, backgroundColor: bg };
-    if (state.bold) style.fontWeight = '700';
-    if (state.dim) style.opacity = '0.5';
-    if (state.italic) style.fontStyle = 'italic';
-    const decorations = [state.underline && 'underline', state.strike && 'line-through'].filter(Boolean);
-    if (decorations.length) style.textDecorationLine = decorations.join(' ');
+    const style = ansiStyle(state);
     const key = JSON.stringify(style);
     if (runs.length && key === previousStyle) runs[runs.length - 1].text += text;
     else runs.push({ text, style });

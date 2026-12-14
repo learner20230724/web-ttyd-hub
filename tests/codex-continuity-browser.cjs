@@ -127,10 +127,19 @@ async function paste(input) {
       await host.evaluate(async (el, mobile) => {
         window.originalTerminal = el.terminal;
         if (mobile) await new Promise(r => el.terminal.write('\x1b[?1049h\x1b[HSYNTHETIC_0', r));
-        else el.terminal.scrollToTop();
+        const { buffer, rows } = el.terminal;
+        const at = n => '\x1b[' + (rows - n) + ';1H\x1b[2K';
+        const prompt = at(4) + at(3) + '› 请把结果按季度汇总' + at(2) + at(1) +
+          '\x1b[2m  Codex · 月报核对\x1b[0m' + at(0) + '\x1b[' + (rows - 3) + ';21H';
+        await new Promise(resolve => el.terminal.write(prompt, resolve));
+        window.normalDistance = buffer.active.baseY * el.querySelector('.xterm-screen').clientHeight / rows;
       }, mobile);
       const stage = page.locator('.terminal-stage');
-      const distance = () => host.evaluate(el => Math.round(el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top));
+      const distance = () => stage.evaluate(el => {
+        const rows = el.querySelector('.terminal-lines');
+        return rows ? Math.round(rows.getBoundingClientRect().top - el.getBoundingClientRect().top) : 0;
+      });
+      const normalDistance = await page.evaluate(() => window.normalDistance);
       const wheel = deltaY => stage.evaluate((el, deltaY) => el.dispatchEvent(new WheelEvent('wheel', {deltaY, bubbles:true, cancelable:true})), deltaY);
       const touch = pixels => stage.evaluate((el, pixels) => {
         const fire = (name, y) => el.dispatchEvent(new TouchEvent(name, {bubbles:true, cancelable:true,
@@ -139,7 +148,7 @@ async function paste(input) {
       }, pixels);
       const scroll = delta => mobile ? touch(-delta) : wheel(delta);
       const count = frames.length;
-      await scroll(-36);
+      await scroll(-normalDistance - 36);
       await page.locator('.history.joined').waitFor();
       assert.equal(await distance(), 36);
       assert.equal(await page.locator('.find').count(), 0);
@@ -149,12 +158,27 @@ async function paste(input) {
       assert((await distance()) > 250);
       assert.deepEqual(await page.locator('.transcript summary').allTextContents(), ['调用了 6 次工具', '调用了 2 次工具 · 1 项失败']);
       assert.equal(await page.locator('.transcript table tbody tr').count(), 4);
+      assert(await host.evaluate(el => {
+        const t = el.terminal, b = t.buffer.active, rect = el.querySelector('.xterm-screen').getBoundingClientRect();
+        return b.getLine(b.baseY + b.cursorY).translateToString(true).includes('请把结果按季度汇总') &&
+          el.contains(document.elementFromPoint(rect.left + 60, rect.top + (b.cursorY + .5) * rect.height / t.rows));
+      }), 'the original prompt is reachable after crossing from the terminal into saved records');
       if (process.env.HUB_SCROLL_PREVIEW) await page.screenshot({path:process.env.HUB_SCROLL_PREVIEW + (mobile ? '-touch' : '-desk') + '.png'});
-      await scroll(await distance());
+      const summary = page.locator('.transcript summary').first();
+      const anchor = (await summary.boundingBox()).y;
+      await summary.click();
+      await page.locator('.transcript details[open]').waitFor();
+      const anchored = () => page.waitForFunction(top =>
+        Math.abs(document.querySelector('.transcript summary').getBoundingClientRect().top - top) < 2, anchor);
+      await anchored();
+      await summary.click();
+      await anchored();
+      await scroll(normalDistance + await distance());
       assert.equal(await distance(), 0);
       assert.equal(await page.locator('.history.joined').count(), 0);
       assert.equal(frames.length, count, 'The entire wheel or swipe, including the boundary, stays local');
-      assert(await host.evaluate(el => el.terminal === window.originalTerminal && el.terminal.buffer.active.viewportY === 0));
+      assert(await host.evaluate(el => el.terminal === window.originalTerminal &&
+        el.terminal.buffer.active.viewportY === el.terminal.buffer.active.baseY));
       await page.keyboard.press('Control+f');
       await page.getByRole('button',{name:'搜索引导'}).click();
       await page.locator('input.target').waitFor();

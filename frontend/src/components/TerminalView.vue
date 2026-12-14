@@ -5,7 +5,8 @@ import { Terminal } from '@xterm/xterm';
 import { ImageAddon } from '@xterm/addon-image';
 import TranscriptReader from './TranscriptReader.vue';
 import { transcriptKey } from '../utils/transcript-cache.mjs';
-import { localScroll, terminalPage } from '../utils/terminal-history.mjs';
+import { terminalPage } from '../utils/terminal-history.mjs';
+import { useScrollback } from '../utils/terminal-scrollback.mjs';
 import FilePicker from './FilePicker.vue';
 import ImageAttachments from './ImageAttachments.vue';
 import '@xterm/xterm/css/xterm.css';
@@ -39,6 +40,7 @@ const keys = [
   ['⇧←', '\x1b[1;2D'], ['^C', '\x03'], ['回车', '\r']
 ];
 function press(data) {
+  if (data === '\x1b' && joined.value) { focus(); return; }
   const term = terminal();
   if (!term || term.options.disableStdin || browsing.value) return;
   term.focus();
@@ -68,49 +70,9 @@ function openHistory(find = true) {
   terminal()?.blur();
   history.value.open(find);
 }
-// Keep the live terminal exactly one viewport high. Reveal the document above
-// it by the unused part of the gesture, in pixels, without resizing the PTY.
-const stage = ref(null), joined = ref(false)
-let joining = 0
-function leaveHistory() {
-  joined.value = false
-  joining = 0
-  if (stage.value) stage.value.scrollTop = 0
-}
-function earlier(delta) {
-  const el = stage.value
-  if (!el || !props.full || browsing.value) return delta
-  if (!joined.value) {
-    if (delta >= 0 || !history.value?.hasPages) return delta
-    history.value.join(terminal())
-    joined.value = true
-    joining = delta
-    nextTick(() => {
-      if (!joined.value || el !== stage.value) return
-      el.scrollTop = el.scrollHeight - el.clientHeight + joining
-      joining = 0
-      if (el.scrollHeight <= el.clientHeight) leaveHistory()
-    })
-    return 0
-  }
-  if (joining) {
-    joining += delta
-    if (joining >= 0) {
-      const rest = joining
-      leaveHistory()
-      return rest
-    }
-    return 0
-  }
-  const top = el.scrollTop + delta
-  const end = el.scrollHeight - el.clientHeight
-  if (top >= end && delta > 0) {
-    leaveHistory()
-    return top - end
-  }
-  el.scrollTop = top
-  return 0
-}
+const stage = ref(null)
+const { records, joined, showRecords, snapshot, y, height, visible: lines, leave: leaveHistory, bind: bindScroll, keepSummary } =
+  useScrollback(stage, history, local, () => store.markRead())
 function shortcut(event) {
   if (!props.full || !props.visible || document.querySelector('.modal-overlay') || event.isComposing) return;
   if (event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey) && !event.altKey) {
@@ -132,7 +94,7 @@ watch(() => props.fontSize, size => {
 watch(() => props.visible, visible => { if (visible && !browsing.value) store.markRead(); });
 watch([runningName, () => currentSession.value?.createdAt], () => { leaveHistory(); browsing.value = liveMatch.value = false; });
 watch(() => currentSession.value?.codexThreadId, (id, previous) => {
-  if (id !== previous && (browsing.value || joined.value)) focus();
+  if (previous && id !== previous && (browsing.value || joined.value)) focus();
 });
 defineExpose({ focus });
 const imagePicker = ref(null), attachments = ref([]), imageUploading = ref(false), attaching = ref(false), imageError = ref('');
@@ -176,10 +138,11 @@ function windowsLoaded(event) {
     term.options.fontSize = props.fontSize;
     frame.contentWindow.resize?.();
     frame.contentWindow.addEventListener('keydown', shortcut, true);
-    const stopFrame = localScroll(frame.contentDocument.body, term, local, earlier);
-    const stopDocument = localScroll(stage.value, term, local, earlier);
-    const reset = term.onData(() => { if (joined.value) leaveHistory(); });
-    stopWindowsScroll = () => { stopFrame(); stopDocument(); reset.dispose(); };
+    const stop = bindScroll(term, frame);
+    stopWindowsScroll = () => {
+      frame.contentWindow?.removeEventListener('keydown', shortcut, true);
+      stop();
+    };
     term.focus();
   }
   frame.contentDocument?.addEventListener('paste', event => {
@@ -291,7 +254,7 @@ watch(nativeKey, async key => {
   term.onScroll(() => store.markRead());
   const input = (type, data) => {
     resetWheel();
-    if (send({ type, data })) { if (joined.value) leaveHistory(); term.scrollToBottom(); }
+    if (send({ type, data }) && !joined.value) term.scrollToBottom();
   };
   term.onData(data => {
     if (data === '\r') {
@@ -346,7 +309,7 @@ watch(nativeKey, async key => {
     if (start) flushWheel();
     else if (wheelSteps && !wheelFrame) wheelFrame = requestAnimationFrame(flushWheel);
   }
-  const stopLocalScroll = localScroll(stage.value, term, local, earlier);
+  const stopLocalScroll = bindScroll(term);
   element.addEventListener('wheel', codexWheel, { capture: true, passive: false });
   // Preserve application mouse protocols and normal scrollback. In an
   // unrelated fullscreen program without mouse mode, never inject arrow keys.
@@ -396,7 +359,7 @@ watch(nativeKey, async key => {
     if (data instanceof ArrayBuffer) { term.write(new Uint8Array(data), done); return; }
     const message = data;
     const buffer = term.buffer.active;
-    const distance = buffer.baseY - buffer.viewportY;
+    const distance = joined.value ? 0 : buffer.baseY - buffer.viewportY;
     // Serialize resets with writes. A resize/reconnect during a large write must
     // not let the old snapshot append itself to the freshly reset terminal.
     term.reset();
@@ -559,17 +522,28 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
     </div>
     <div v-if="runningName" ref="stage" class="terminal-stage">
       <div v-if="full && runningName" v-show="browsing || joined" class="history" :class="{ 'live-match': liveMatch, joined }"
-        :style="{ '--reading-size': fontSize + 'px' }">
-        <TranscriptReader ref="history" :key="transcriptKey(currentSession)" :session="currentSession" :terminal="source"
-          :active="browsing || joined" :joined="joined" :online="!store.cachedSnapshot" :positions="positions" @live-match="liveMatch = $event" @close="focus" />
+        :style="{ '--reading-size': fontSize + 'px', height: joined ? height + 'px' : null }">
+        <div class="paper" :style="joined ? { transform: 'translateY(' + y + 'px)' } : null">
+          <div ref="records" class="records" @click.capture="keepSummary">
+            <TranscriptReader ref="history" :key="transcriptKey(currentSession)" :session="currentSession" :terminal="source"
+              :active="browsing || showRecords" :joined="joined" :online="!store.cachedSnapshot" :positions="positions" @live-match="liveMatch = $event" @close="focus" />
+          </div>
+          <div v-if="joined" class="terminal-lines" :style="snapshot.style">
+            <div v-memo="[lines]" :style="{ paddingTop: lines.offset + 'px' }">
+              <div v-for="row in lines.rows" :key="row.i" class="terminal-row">
+                <span v-for="(run, i) in row.spans" :key="i" :style="run.style">{{ run.text }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
+      <button v-if="joined" type="button" class="jump-live" :style="{ top: height + 'px' }" @mousedown.prevent @click="focus">↓ 回到底部 · Esc</button>
       <iframe v-if="windowsSrc" ref="windowsFrame" :inert="browsing" :key="currentSession.createdAt" :src="windowsSrc" class="windows-terminal" title="交互终端 / Interactive terminal" @load="windowsLoaded"></iframe>
       <div v-else-if="nativeName" ref="host" :inert="browsing" class="terminal-host" :data-view="full ? 'full' : 'terminal'" aria-label="交互终端 / Interactive terminal"></div>
     </div>
-    <button v-if="joined" type="button" class="jump-live" @click="focus">↓ 回到最新</button>
     <div v-if="nativeName && connection" class="connection-status" role="status">{{ connection }}</div>
     <div v-if="mobile && runningName" :inert="browsing" class="terminal-keys" role="group" aria-label="终端按键">
-      <button v-for="[label,data] in keys" :key="label" type="button" :disabled="!!connection || store.cachedSnapshot"
+      <button v-for="[label,data] in keys" :key="label" type="button" :disabled="(!!connection || store.cachedSnapshot) && !(joined && data === '\x1b')"
         @mousedown.prevent @click="press(data)">{{ label }}</button>
     </div>
     <div v-if="!runningName" class="welcome__container">
@@ -599,9 +573,19 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
 .terminal-keys button:active { background:#31587f; }
 .history { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; background:#000; }
 .history.live-match { background:transparent; }
-.terminal-stage { min-height:0; flex:1; position:relative; overflow:hidden; }
-.history.joined { position:relative; inset:auto; display:block; }
-.jump-live { position:absolute; bottom:64px; right:18px; z-index:3; cursor:pointer; background:#1c2939; color:#e1edf9; border:1px solid #3b5169; padding:7px 12px; border-radius:7px; font-size:13px; }
+.terminal-stage { min-height:0; flex:1; position:relative; overflow:clip; }
+.paper, .records { display:contents; }
+.history.joined { bottom:auto; display:block; overflow:clip; }
+.joined .paper { position:relative; display:block; }
+.joined .records { position:absolute; bottom:100%; width:100%; display:flow-root; z-index:1; }
+.terminal-lines { color:white; background:black; white-space:pre; user-select:text; overflow-x:auto; font-kerning:none;
+  text-spacing-trim:space-all; text-autospace:no-autospace; font-feature-settings:"chws" 0, "halt" 0; }
+.terminal-row { height:1lh; }
+.terminal-row span { display:inline-block; vertical-align:top; }
+.jump-live { position:absolute; transform:translateY(-100%); left:0; width:100%; z-index:3; cursor:pointer; color:#b4defe;
+  font:14px/24px Menlo, Monaco, Consolas, "Liberation Mono", monospace; background:#000; border:0; padding:0; white-space:nowrap; }
+@media (pointer:coarse) { .jump-live { line-height:36px; } }
+.jump-live:is(:hover,:focus-visible) { color:white; text-decoration:underline; }
 .terminal-images p { color:#fda4af; font-size:13px; margin-top:6px; }
 .terminal-area { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction:column; overflow: hidden; background: #000; position: relative; }
 .terminal-host { width: 100%; height:100%; min-width: 0; padding: 8px 4px 4px 8px; box-sizing: border-box; overflow: hidden; }

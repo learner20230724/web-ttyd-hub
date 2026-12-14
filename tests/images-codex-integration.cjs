@@ -17,6 +17,43 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 async function until(check) { for(let i=0;i<400;i++){const v=await check();if(v)return v;await pause(100);}throw Error('Image integration timed out'); }
 let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
 
+async function checkFullScroll(page) {
+  const host = page.locator('.terminal-host'), jump = page.locator('.jump-live');
+  const loaded = page.waitForResponse(r => r.url().includes('view=full'));
+  await page.getByRole('button', { name:'全文', exact:true }).click();
+  await loaded;
+  const draftVisible = text => host.evaluate((el, text) => {
+    const term = el.terminal, b = term.buffer.active, box = el.querySelector('.xterm-screen').getBoundingClientRect();
+    return Array.from({length:term.rows}, (_, i) => i).some(i =>
+      b.getLine(b.viewportY+i)?.translateToString(true).includes(text) &&
+      el.contains(document.elementFromPoint(box.left + 40, box.top + (i + .5) * box.height / term.rows)));
+  }, text);
+  await until(() => draftVisible('KEEP_DRAFT'));
+  const box = await host.boundingBox();
+  await page.mouse.move(box.x + 50, box.y + 160);
+  await page.mouse.wheel(0, -90);
+  await jump.waitFor();
+  const top = () => page.locator('.terminal-lines').evaluate(el => el.getBoundingClientRect().top);
+  const first = await top();
+  await page.mouse.move(box.x + 90, box.y + 170);
+  await pause(250);
+  assert.equal(await top(), first);
+  await page.mouse.wheel(0, -90);
+  await until(async () => Math.abs(await top() - first - 90) < 1);
+  await page.keyboard.press('Control+j');
+  await page.keyboard.type('SECOND_LINE');
+  await until(() => draftVisible('SECOND_LINE'));
+  assert(await draftVisible('KEEP_DRAFT'));
+  assert.equal(await top(), first + 90);
+  await page.keyboard.press('Escape');
+  await jump.waitFor({ state:'detached' });
+  assert(await draftVisible('SECOND_LINE'));
+  await page.keyboard.press('Control+u');
+  await page.keyboard.press('Control+u');
+  await page.getByRole('button', {name:'实时终端',exact:true}).click();
+  console.log('PASS Codex Full scroll, pointer motion, multiline draft and local Esc', inline ? 'inline' : 'fullscreen');
+}
+
 async function checkCodexWheel(page, modelRequests) {
   const originalViewport = page.viewportSize();
   await page.setViewportSize({ width: 1440, height: 2800 });
@@ -375,6 +412,7 @@ async function checkCodexWheel(page, modelRequests) {
     const t=document.querySelector('.terminal-host')?.terminal, b=t?.buffer.active;
     return t?.options.disableStdin===false && Array.from({length:t.rows},(_,i)=>b.getLine(b.viewportY+i)?.translateToString(true)).some(row=>row?.includes('KEEP_DRAFT'));
   });
+  await checkFullScroll(desktop);
   await desktop.locator('.xterm-helper-textarea').focus();
   await desktop.keyboard.press('Control+u');
   const screenText = () => desktop.evaluate(() => { const t=document.querySelector('.terminal-host').terminal,b=t.buffer.active;return Array.from({length:b.length},(_,i)=>b.getLine(i).translateToString(true)).join('\n'); });
@@ -420,8 +458,14 @@ async function checkCodexWheel(page, modelRequests) {
     assert(initial.bottom > 5);
     await host.hover();
     await desktop.mouse.wheel(0, -90);
-    await until(async () => (await readPosition()).top < initial.top);
+    await desktop.locator('.jump-live').waitFor();
+    assert(await host.evaluate(el => {
+      const b = el.terminal.buffer.active, box = el.querySelector('.xterm-screen').getBoundingClientRect();
+      const row = document.elementFromPoint(box.left + 10, box.top + 6)?.closest('.terminal-row');
+      return row && row.textContent.trim() === b.getLine(b.baseY - Math.ceil(84 * el.terminal.rows / box.height)).translateToString(true).trim();
+    }));
     await desktop.mouse.wheel(0, 150);
+    await desktop.locator('.jump-live').waitFor({ state:'detached' });
     await until(async () => {
       const { top, bottom } = await readPosition();
       return top === bottom;

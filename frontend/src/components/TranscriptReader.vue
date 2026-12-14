@@ -18,10 +18,14 @@ const follow = ref(true), section = ref(null)
 let stopped = false, revision = 0, reading, controller, olderController, retryTimer
 let storageQueue = Promise.resolve()
 const saved = props.positions?.get(key)
-const groups = computed(() => transcriptGroups(pages.value))
+// Appends and replacement snapshots continue to sync for search. During a
+// scroll, keep the same end of the document against the captured xterm rows.
+const joinedPages = shallowRef(null)
+const documentPages = computed(() => joinedPages.value || pages.value)
+const groups = computed(() => transcriptGroups(documentPages.value))
 const openingGroup = ref(false)
 const groupIndex = computed(() => section.value === null ? groups.value.length - 1 : Math.max(0, groups.value.indexOf(section.value)))
-const visible = computed(() => groups.value.length ? pages.value.filter(p => pageGroup(p) === groups.value[groupIndex.value]) : pages.value)
+const visible = computed(() => groups.value.length ? documentPages.value.filter(p => pageGroup(p) === groups.value[groupIndex.value]) : documentPages.value)
 const query = ref(''), field = ref(null), total = ref(0), index = ref(0), searching = ref(false)
 const match = shallowRef(null), incomplete = ref(false)
 const onTerminal = computed(() => Boolean(match.value?.revealed))
@@ -105,16 +109,15 @@ function shortcut(e) {
 }
 window.addEventListener('keydown', shortcut)
 const screen = shallowRef(null)
-function join(term) {
+function join(seam) {
   section.value = null
-  const buffer = term.buffer.active
-  screen.value = {
-    alternate: buffer.type === 'alternate',
-    rowHeight: term.element?.querySelector('.xterm-screen')?.clientHeight / term.rows,
-    lines: Array.from({ length: Math.min(term.rows, 24) }, (_, i) => buffer.getLine(i)?.translateToString(true).trim() || ''),
-  }
+  screen.value = seam
+  joinedPages.value = pages.value
   if (props.session.activity?.contentRevision !== head.value?.contentRevision) void refresh()
 }
+watch(() => props.joined, joined => {
+  if (!joined) joinedPages.value = screen.value = null
+})
 async function open(find) {
   await nextTick()
   if (stopped || !props.active) return
@@ -208,6 +211,9 @@ async function display(page, direction) {
   // Old Hub versions can still serve a single text document during a rolling update.
   if (reset && !page.after && pages.value.length === 1 && pages.value[0].text === page.text && !changedHead) return
   const item = { start: page.start || 0, text: page.text, records: page.records, chars: page.text.length, rows: (page.text.match(/\n/g)?.length || 0) + 1 }
+  if (direction === 'before' && item.text && joinedPages.value?.[0] === pages.value[0] && pages.value.length) {
+    joinedPages.value = [item, ...joinedPages.value]
+  }
   if (reset) pages.value = item.text ? [item] : []
   else if (item.text) pages.value = direction === 'before' ? [item, ...pages.value] : [...pages.value, item]
   head.value = next
