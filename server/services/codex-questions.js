@@ -39,7 +39,7 @@ class CodexQuestions {
     let entry = this.connections.get(socket);
     if (!entry) {
       const rpc = this.createRpc();
-      entry = { rpc, requests: new Map(), attached: new Map(), usedAt: Date.now() };
+      entry = { rpc, socket, requests: new Map(), attached: new Map(), watching: new Map(), usedAt: Date.now() };
       this.connections.set(socket, entry);
       rpc.on('close', () => {
         if (this.connections.get(socket) === entry) this.connections.delete(socket);
@@ -52,6 +52,18 @@ class CodexQuestions {
   }
   receive(entry, message) {
     const p = message.params || {};
+    if (message.method === 'thread/status/changed' && p.status?.type === 'active' && typeof p.threadId === 'string') {
+      for (const [name, watch] of entry.watching) {
+        if (Date.now() - watch.at > 5000) { entry.watching.delete(name); continue; }
+        if (!p.threadId.startsWith(watch.prefix) || entry.attached.has(p.threadId)) continue;
+        // On a first turn the CLI creates its rollout just before this event.
+        // Recheck the pane and complete ID before joining a running thread.
+        void this.activity.verifyBinding(name).then(binding => {
+          if (binding?.socket === entry.socket && binding.threadId === p.threadId) return this.attach(entry, p.threadId);
+        }).catch(() => {});
+      }
+    }
+    if (entry.attached.has(p.threadId)) this.activity.replies?.receive(entry.socket, message);
     if (message.method === 'item/tool/requestUserInput' && message.id != null && entry.attached.has(p.threadId)) {
       const questions = questionsFrom(p);
       if (questions && !entry.requests.has(message.id)) entry.requests.set(message.id, {
@@ -71,17 +83,27 @@ class CodexQuestions {
       if (message.method.startsWith('thread/')) entry.attached.delete(p.threadId);
     }
   }
+  async watch(name, socket, prefix, busy = false) {
+    const entry = await this.connection(socket);
+    entry.watching.set(name, { prefix, at: Date.now() });
+    const binding = this.activity.binding(name);
+    if (busy && binding?.socket === socket && binding.threadId === prefix) await this.attach(entry, prefix);
+  }
+  async attach(entry, threadId) {
+    // One subscription for input questions and answer events. Register before
+    // resuming because pending requests are replayed during the response.
+    if (!entry.attached.has(threadId)) {
+      const attachment = entry.rpc.call('thread/resume', { threadId, excludeTurns: true }, 8000);
+      entry.attached.set(threadId, attachment);
+      try { await attachment; } catch (err) { entry.attached.delete(threadId); throw err; }
+    } else await entry.attached.get(threadId);
+  }
   async read(name) {
     const binding = this.activity.binding(name);
     if (!binding) return { supported: false, requests: [] };
     try {
       const entry = await this.connection(binding.socket);
-      if (!entry.attached.has(binding.threadId)) {
-        // Register before resuming: pending requests are replayed during the response.
-        const attachment = entry.rpc.call('thread/resume', { threadId: binding.threadId, excludeTurns: true }, 8000);
-        entry.attached.set(binding.threadId, attachment);
-        try { await attachment; } catch (err) { entry.attached.delete(binding.threadId); throw err; }
-      } else await entry.attached.get(binding.threadId);
+      await this.attach(entry, binding.threadId);
       if (this.activity.binding(name)?.threadId !== binding.threadId) return { supported: false, requests: [] };
       return { supported: true, requests: [...entry.requests.values()].filter(q => q.threadId === binding.threadId).map(q => ({ id: q.token, questions: q.questions, isBlocking: q.isBlocking, submitting: q.submitting })) };
     } catch { return { supported: false, requests: [], message: '追问连接暂不可用，可切换全文操作。' }; }

@@ -68,6 +68,7 @@ test('Codex starts once with --yolo, survives clients and Hub restart, and exits
   fs.writeFileSync(path.join(codexHome, 'sessions', `rollout-${resumeId}.jsonl`), JSON.stringify({ type: 'session_meta', payload: { id: resumeId, cwd: project, source: 'cli' } }) + '\n');
   // Exercise real tmux/ttyd processes without starting a model or using credentials.
   fs.writeFileSync(path.join(bin, 'codex'), `#!${process.execPath}\n` +
+    `if (process.argv[2] === '--help') process.exit(0);\n` +
     `require('fs').appendFileSync(process.env.HUB_CODEX_TEST_LOG, JSON.stringify({args:process.argv.slice(2),pid:process.pid})+'\\n');\n` +
     `process.stdout.write('CODEX_FIXTURE_READY\\n');\n` +
     `process.stdin.resume(); process.stdin.on('data', data => { if(data.toString().includes('exit-fixture')) process.exit(0); });\n`, { mode: 0o755 });

@@ -4,6 +4,7 @@ const { displayPrompt } = require('./session-files');
 const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const { createHash } = require('node:crypto');
+const { CodexReplies, replyKey, internalText } = require('./codex-replies');
 const { LinuxCodexObserver, resolveRollout, terminalStatus } = require('./codex-observer');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -22,8 +23,7 @@ function message(state, value) {
 }
 
 function dialogueText(text, role) {
-  if (typeof text !== 'string' || /^(?:<environment_context>|# AGENTS\.md instructions\b)/.test(text)) return '';
-  if (/^(?:<subagent_notification>|<turn_aborted>|Another language model started to solve this problem and produced a summary of its thinking process\.)/.test(text)) return '';
+  if (typeof text !== 'string' || internalText(text)) return '';
   // The CLI persists asynchronous question replies in a transport envelope.
   // Its question IDs and JSON are not part of what the user wrote.
   const envelope = role === 'user' && /^<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>$/.exec(text.trim());
@@ -74,7 +74,7 @@ function applyEvent(state, event) {
   const matchesTurn = !p.turn_id || !state.turn || p.turn_id === state.turn;
   if (event.type === 'event_msg') {
     if (p.type === 'task_started' && !(state.busy && state.turn === p.turn_id)) {
-      state.turn = p.turn_id; state.error = null; state.completed = null;
+      state.turn = p.turn_id; state.error = null; state.completed = null; state.lastAnswer = null;
       state.startedAt = at; state.pendingTools = new Map(); state.inputRequests = new Set();
       setPhase(state, 'working', at);
     }
@@ -156,7 +156,11 @@ function applyEvent(state, event) {
     }
     if (p.role === 'user') text = displayPrompt(text);
     if ((text || p.hubImages?.length) && !text.startsWith('<environment_context>')) {
-      message(state, { role: p.role, text, timestamp: at, ...(p.hubImages?.length ? { images: p.hubImages } : {}), ...(p.phase ? { phase: p.phase } : {}) });
+      const final = p.role === 'assistant' && p.phase === 'final_answer';
+      const key = final && replyKey(state.turn, p.id);
+      if (final) state.lastAnswer = key || true;
+      message(state, { role: p.role, text, timestamp: at, ...(key ? { replyKey: key } : {}),
+        ...(p.hubImages?.length ? { images: p.hubImages } : {}), ...(p.phase ? { phase: p.phase } : {}) });
     }
   }
   if (p.hubImages?.length && p.type !== 'message') {
@@ -200,6 +204,7 @@ class CodexActivity {
     this.snapshots = new Map();
     this.readiness = new Map();
     this.images = new (require('./session-images').SessionImages)();
+    this.replies = new CodexReplies(this);
     this.questions = new (require('./codex-questions').CodexQuestions)(this);
     this.usage = new (require('./codex-usage').CodexUsage)();
     this.observer = observer;
@@ -226,7 +231,8 @@ class CodexActivity {
         generation, state.identity || '', state.path || '', messages, inputReceipts, completed,
       ])).digest('hex') : previous.contentRevision;
       activity = { ...activity, contentRevision };
-      state.published = { generation, threadId: session.codexThreadId || session.resumeThreadId || null, messages, inputReceipts, completed, contentRevision, activity, hasEarlier: state.sequence > messages.length };
+      state.published = { generation, threadId: session.codexThreadId || session.resumeThreadId || null, turn: state.turn,
+        lastAnswer: state.lastAnswer, messages, inputReceipts, completed, contentRevision, activity, hasEarlier: state.sequence > messages.length };
       this.snapshots.set(session.name, state.published);
     } else this.snapshots.delete(session.name);
     const changed = JSON.stringify(session.activity) !== JSON.stringify(activity);
@@ -263,6 +269,9 @@ class CodexActivity {
         } catch { /* Structured task events and dialogue remain authoritative. */ }
       };
       if (!filename) {
+        if (observed.socket && observed.prefix && !session.archivedAt) {
+          void this.questions.watch(session.name, observed.socket, observed.prefix).catch(() => {});
+        }
         await readScreen();
         this.states.delete(session.name);
         this.publish(session, { available: false, detected: observed.detected, busy: Boolean(screenPhase), phase: screenPhase || 'unknown', completed: null, source: screenPhase ? 'terminal' : null });
@@ -285,6 +294,9 @@ class CodexActivity {
       state.projectImages = event => this.images.project(session, event);
       await consumeRollout(state, stat.size);
       state.binding = threadId && observed.socket ? { threadId, socket: observed.socket, checkedAt: Date.now() } : null;
+      if (state.binding && !session.archivedAt) {
+        void this.questions.watch(session.name, observed.socket, threadId, state.busy).catch(() => {});
+      }
       if (state.busy) await readScreen();
       // Approval dialogs aren't always persisted. Only a live footer can override
       // a working turn; it cannot turn an explicit completion into a new turn.
@@ -345,6 +357,7 @@ class CodexActivity {
       for (const name of this.states.keys()) if (!this.manager.sessions.has(name)) {
         this.states.delete(name); this.snapshots.delete(name);
       }
+      this.replies.prune();
     } catch {
       for (const session of this.manager.sessions.values()) this.publish(session, { available: false, busy: false, phase: 'unknown', completed: null, source: null });
     }
@@ -415,7 +428,7 @@ class CodexActivity {
   close() {
     clearInterval(this.timer);
     for (const request of this.readiness.values()) request.finish();
-    this.questions.close(); this.usage.close();
+    this.questions.close(); this.replies.close(); this.usage.close();
   }
 }
 module.exports = { CodexActivity, applyEvent, consumeRollout, isCompaction, completionLabel };

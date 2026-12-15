@@ -47,6 +47,14 @@ caddy hash-password
 
 These are templates. Verify DNS, TLS, authentication and clipboard behavior in your own environment.
 
+## 回答正文的实时更新
+
+在 Linux 上使用 Bash、tmux、iproute2 的 `ss` 和支持 `--remote` 的 Codex。Hub 在新建或恢复终端时自动启动同一用户的 Codex app-server，终端通过私有目录里的 Unix 套接字连接。每个终端各自管理进程，关网页或重启 Hub 不结束任务。恢复会话时沿用对话已有的权限。安装更新时运行 `npm run deploy:web`，安卓客户端重新打开网页即可使用。
+
+Hub 用本机连接、进程、终端标题和对话记录核对身份。首次输入前先监听状态，任务开始后与追问共用已绑定的连接。只转发明确标成 `final_answer` 的正文片段。浏览器通过已认证的 `/ws` 订阅正在阅读的会话，`/mobile` 返回当前已收到的正文，供切换、断线恢复和缺段补齐。完成时间和已读确认继续取自正式记录。中断时保留本轮已经接收的部分，临时正文不另写服务器日志。
+
+升级前已运行的独立终端、没有本地接口的环境和不提供正式回复标记的模型继续读取完整记录。不要为了升级终止旧任务。运行 `node tests/codex-answer-stream-integration.cjs` 可以用本机 Codex、独立 tmux 和模拟模型检查手机与桌面浏览器的首段显示、长文本、滚动、重连及最终正文。
+
 ## 本机缓存与差异传输
 
 手机 APP 的 WebView、手机浏览器和电脑浏览器各自保存本机缓存，按站点来源和 Hub 挂载路径隔离。会话列表、上次选中项、必要的任务状态及排列以小容量元数据保存；回答、全文和电脑终端历史共用 IndexedDB 正文缓存，按估算 UTF-16 大小限制为 128 MiB，另有元数据开销，超限清理较早条目。列表元数据限 2 MiB。缓存只保存在当前设备，不另上传第三方云端；原有服务端会话、已读和排列同步照常进行。

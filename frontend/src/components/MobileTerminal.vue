@@ -10,7 +10,8 @@ import { ref, shallowRef, markRaw, computed, watch, nextTick, onBeforeUnmount } 
 import { contentKey, peekContent, loadContent, fetchContent } from '../utils/session-content.mjs'
 import { untilAbort } from '../utils/request-deadline.mjs'
 import { inputKind, receiptCandidates, reconcileInputs } from '../utils/input-receipts.mjs'
-import { renderMarkdown } from '../utils/markdown.mjs'
+import { renderMarkdown, vAnswerMarkdown } from '../utils/markdown.mjs'
+import { extendReply, reconcileReply } from '../utils/answer-stream.mjs'
 import { terminalSegments } from '../utils/terminal-tables.mjs'
 import { ansiToRuns } from '../utils/ansi.mjs'
 import { useSessionStore } from '../stores/sessions'
@@ -278,7 +279,7 @@ async function loadEarlier() {
   } catch (e) { if (key === visibleKey && token === epoch) error.value = e.message }
   finally { clearTimeout(timeout); loadingEarlier.value = false }
 }
-const messages = computed(() => [...new Map([...earlierMessages.value, ...(answerData.value?.messages || [])].map(m => [m.id, m])).values()].map(m => {
+const recordedMessages = computed(() => [...new Map([...earlierMessages.value, ...(answerData.value?.messages || [])].map(m => [m.id, m])).values()].map(m => {
   const key = `${m.role}:${m.id}`
   const old = renderedMessages.get(key)
   if (old?.text === m.text && old?.phase === m.phase && old?.completion === m.completion && JSON.stringify(old?.images) === JSON.stringify(m.images)) return old
@@ -287,6 +288,28 @@ const messages = computed(() => [...new Map([...earlierMessages.value, ...(answe
   if (renderedMessages.size > 1200) renderedMessages.delete(renderedMessages.keys().next().value)
   return rendered
 }))
+const liveReply = shallowRef(null)
+const preview = computed(() => {
+  const reply = liveReply.value
+  if (!reply?.text) return null
+  return { id: reply.key, replyKey: reply.key, role: 'assistant', phase: 'final_answer',
+    live: true, interrupted: reply.interrupted, text: reply.text }
+})
+const messages = computed(() => preview.value ? [...recordedMessages.value, preview.value] : recordedMessages.value)
+watch([() => props.active, codexAnswer, () => session.value?.name, () => session.value?.createdAt,
+  () => session.value?.codexThreadId, () => store.cachedSnapshot, () => props.suspended], (_, __, cleanup) => {
+  if (!props.active || !codexAnswer.value || !session.value?.codexThreadId || store.cachedSnapshot || props.suspended) return
+  cleanup(store.watchAnswer(session.value, frame => {
+    liveReply.value = extendReply(liveReply.value, frame, answerData.value)
+  }))
+}, { immediate: true })
+watch(liveReply, async () => {
+  // The Markdown directive reconciles its children in Vue's updated hook.
+  await nextTick()
+  if (liveReply.value && follow.value && pane.value && !window.getSelection()?.toString()) {
+    pane.value.scrollTop = pane.value.scrollHeight
+  }
+})
 const outputSegments = computed(() => {
   const data = content.value
   if (!renderedOutput.has(data)) renderedOutput.set(data, markRaw(terminalSegments(data.ansi || data.text || '').map(s => s.type === 'text' ? { ...s, runs: ansiToRuns(s.text) } : s)))
@@ -308,7 +331,7 @@ function alignReading() {
   const element = pane.value
   if (!props.active || !element || disposed) return
   rememberReadingSize(element)
-  if (follow.value) element.scrollTop = element.scrollHeight
+  if (follow.value && !window.getSelection()?.toString()) element.scrollTop = element.scrollHeight
   store.markRead()
 }
 const readingResize = typeof ResizeObserver === 'function' ? new ResizeObserver(alignReading) : null
@@ -324,7 +347,7 @@ function contentBehind(displayed, activity = {}) {
 // The content snapshot carries the completion it actually includes.
 const canMarkRead = selected => props.readingVisible && (showTranscript.value
   ? transcript.value?.hasRead(selected.activity)
-  : follow.value && atLatest() &&
+  : !liveReply.value && follow.value && atLatest() &&
   (!codexAnswer.value || Array.isArray(answerData.value?.messages)) &&
   visibleKey === contentKey(selected, readerView.value) &&
   (codexAnswer.value ? answerData.value?.completed : content.value.completed) === selected.activity?.completed &&
@@ -357,7 +380,19 @@ function scrolled() {
   if (!follow.value) nearHistoryStart()
   if (follow.value) store.markRead()
 }
-async function bottom() { follow.value = true; await nextTick(); if (pane.value) pane.value.scrollTop = pane.value.scrollHeight; store.markRead() }
+function selectedText() {
+  const selection = window.getSelection()
+  if (follow.value && selection?.toString() && pane.value?.contains(selection.anchorNode)) {
+    follow.value = false
+    savePosition()
+  }
+}
+document.addEventListener('selectionchange', selectedText)
+async function bottom() {
+  const selection = window.getSelection()
+  if (selection && pane.value?.contains(selection.anchorNode)) selection.removeAllRanges()
+  follow.value = true; await nextTick(); if (pane.value) pane.value.scrollTop = pane.value.scrollHeight; store.markRead()
+}
 async function display(entry, first = false) {
   if (!entry || entry.key !== visibleKey) return
   if (entry.data === content.value) return
@@ -370,6 +405,7 @@ async function display(entry, first = false) {
     if (overlap > 0 && !follow.value) earlierMessages.value = [...earlierMessages.value, ...previous.slice(0, overlap)]
     if (overlap < 0 || (overlap > 0 && follow.value)) { earlierMessages.value = []; earlierAvailable.value = null }
   }
+  liveReply.value = codexAnswer.value ? reconcileReply(liveReply.value, entry.data) : null
   content.value = markRaw(entry.data)
   const key = visibleKey
   await nextTick()
@@ -444,6 +480,7 @@ watch(() => [store.current, session.value?.activity?.phase, session.value?.activ
 watch([() => store.current, readerView, () => props.active, () => session.value?.createdAt, () => store.cachedSnapshot, () => props.refreshTrigger, () => session.value?.codexThreadId || session.value?.resumeThreadId], async ([name, view]) => {
   savePosition()
   const token = ++epoch, selected = session.value
+  liveReply.value = null
   clearTimeout(timer); readingInFlight = false; nextReadAt = Date.now(); error.value = ''; answerStartedAt.value = Date.now(); switching = true
   if (!props.active) {
     visibleKey = null
@@ -570,6 +607,7 @@ async function send(key = 'Enter', withText = true) {
   }
 }
 onBeforeUnmount(() => {
+  document.removeEventListener('selectionchange', selectedText)
   window.removeEventListener('paste', pasteIntoComposer)
   uploadRequest?.abort()
   savePosition()
@@ -619,9 +657,9 @@ onBeforeUnmount(() => {
         :data-content-completed="(codexAnswer ? answerData : content)?.completed || null">
         <template v-if="!showExecution && messages.length">
           <button v-if="earlierAvailable ?? answerData?.hasEarlier" type="button" :disabled="loadingEarlier" @click="loadEarlier">{{ loadingEarlier ? '加载中…' : '加载更早消息' }}</button>
-          <article v-for="message in messages" :key="message.id" :class="['message', message.role]" :data-message-id="message.id">
-            <div class="speaker">{{ message.role === 'user' ? '你' : message.phase === 'image' ? 'Codex · 图片' : message.phase === 'commentary' ? 'Codex · 工作进展' : 'Codex · 回复' }}<span v-if="message.completion" class="completed-at">{{ message.completion }}</span></div>
-            <div class="markdown" v-html="message.html"></div>
+          <article v-for="message in messages" :key="message.replyKey || message.id" :class="['message', message.role]" :data-message-id="message.id">
+            <div class="speaker">{{ message.role === 'user' ? '你' : message.phase === 'image' ? 'Codex · 图片' : message.phase === 'commentary' ? 'Codex · 工作进展' : message.interrupted ? 'Codex · 回复中断' : message.live ? 'Codex · 正在回复' : 'Codex · 回复' }}<span v-if="message.completion" class="completed-at">{{ message.completion }}</span></div>
+            <div class="markdown" v-answer-markdown="message"></div>
             <MessageImages v-if="message.images?.length" :images="message.images" :session-name="session.name" :generation="session.createdAt" @loaded="alignReading" />
           </article>
         </template>

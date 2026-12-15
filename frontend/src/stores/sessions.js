@@ -368,6 +368,18 @@ export const useSessionStore = defineStore('sessions', () => {
     if (next && next.name !== current.value) select(next.name)
   }
 
+  let reader
+  function watchAnswer(session, receive) {
+    const active = { name: session.name, generation: session.createdAt, threadId: session.codexThreadId, receive }
+    reader = active
+    sendReader()
+    return () => {
+      if (reader === active) { reader = null; sendReader() }
+    }
+  }
+  function sendReader() {
+    if (ws?.readyState === 1) ws.send(JSON.stringify({ event: 'answer:watch', data: reader || null }))
+  }
   function connectWs() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     try { ws = new WebSocket(`${proto}://${location.host}${hubUrl('/ws')}`) }
@@ -383,6 +395,12 @@ export const useSessionStore = defineStore('sessions', () => {
       try {
         const message = JSON.parse(event.data)
         if (message.event === 'pong') return
+        if (message.event === 'answer:delta') {
+          const d = message.data
+          if (reader && reader.name === d.name && reader.generation === d.generation &&
+              reader.threadId === d.threadId) reader.receive(d)
+          return
+        }
         if (message.event === 'session:snapshot' && receiveSnapshot(message.data)) return
         if (message.event === 'session:activity' && receiveActivity(message.data)) return
         if (message.event === 'session:sync' && receiveShared(message.data)) return
@@ -391,6 +409,7 @@ export const useSessionStore = defineStore('sessions', () => {
     }
 
     ws.onopen = () => {
+      if (reader) sendReader()
       reconnectDelay = 1000
       lastNotification = Date.now(); probeAt = 0
       // Recover completions that happened while a phone's connection was asleep.
@@ -481,6 +500,7 @@ export const useSessionStore = defineStore('sessions', () => {
     activityState,
     activityStatus,
     setReadGuard,
+    watchAnswer,
     markRead,
     connectionIssue,
     cachedSnapshot,

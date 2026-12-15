@@ -141,7 +141,8 @@ class SessionManager extends EventEmitter {
     // Keep Codex's own rendered lines in tmux and xterm scrollback. This only
     // applies at launch, never when attaching to an existing pane.
     const args = ['-c', 'tui.terminal_title=["thread-id"]', '--no-alt-screen', ...require('./codex-launch').codexArgs(resumeThreadId)];
-    return [shell.path, '-ic', 'codex_bin="$1"; login_shell="$2"; shift 2; "$codex_bin" "$@"; exec "$login_shell" -l', 'hub-codex', codex, shell.path, ...args];
+    return [shell.path, '-ic', 'codex_bin="$1"; login_shell="$2"; launcher="$3"; shift 3; "$login_shell" "$launcher" "$codex_bin" "$@"; exec "$login_shell" -l',
+      'hub-codex', codex, shell.path, path.join(__dirname, 'codex-terminal.sh'), ...args];
   }
 
   validateDisplayName(value, exceptName) {
@@ -405,7 +406,12 @@ class SessionManager extends EventEmitter {
     const messages = hasSnapshot ? snapshot?.messages || null : this.activity.messages(name);
     const inputReceipts = hasSnapshot ? snapshot?.inputReceipts || [] : this.activity.inputReceipts(name);
     const threadId = session.codexThreadId || session.resumeThreadId || null;
-    if (!full && (messages?.length || (activity?.available && (!hasSnapshot || snapshot)))) return { messages: messages || [], inputReceipts, completed, contentRevision, activity, threadId, sourceState: 'ready', hasEarlier: snapshot?.hasEarlier || false };
+    if (!full && (messages?.length || (activity?.available && (!hasSnapshot || snapshot)))) {
+      const liveReply = this.activity.replies?.preview(name, snapshot);
+      return { messages: messages || [], inputReceipts, completed, contentRevision, activity, threadId,
+        ...(snapshot?.turn && activity?.busy && (!snapshot.lastAnswer || liveReply) ? { activeTurn: snapshot.turn } : {}),
+        sourceState: 'ready', hasEarlier: snapshot?.hasEarlier || false, ...(liveReply ? { liveReply } : {}) };
+    }
     if (!full && (session.shell === 'codex' || activity?.detected)) return { messages: [], inputReceipts: [], threadId, sourceState: 'unavailable' };
     // Keep output readable when structured dialogue is unavailable. A live
     // terminal snapshot can contain the final reply that an older cache lacks.
@@ -451,6 +457,11 @@ class SessionManager extends EventEmitter {
       await this.ensurePane(name);
       checkSession();
       if (removeImage) return this.removeComposerImage(session, removeImage, checkSession);
+      // A fast first submission can precede the first background observation.
+      // Discover the fresh CLI while the paste settles, with no extra input.
+      if (key === 'Enter' && !threadId && session.shell === 'codex' && this.activity?.verifyBinding) {
+        void this.activity.verifyBinding(name).catch(() => {});
+      }
       for (const pasted of [...images, text].filter(Boolean)) {
         const buffer = `hub-${randomUUID()}`;
         // stdin + named tmux buffer avoids shell interpolation and preserves multiline paste.

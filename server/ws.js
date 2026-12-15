@@ -18,13 +18,36 @@ function setupWebSocket(server, sessionManager) {
 
   wss.on('connection', ws => {
     ws.on('message', raw => {
-      if (raw.length > 256) return;
-      try { const value = JSON.parse(raw); if (value.event === 'ping') ws.send(JSON.stringify({ event: 'pong', data: value.data })); } catch {}
+      if (raw.length > 512) return;
+      try {
+        const value = JSON.parse(raw);
+        if (value.event === 'ping') ws.send(JSON.stringify({ event: 'pong', data: value.data }));
+        if (value.event === 'answer:watch') {
+          const d = value.data, s = sessionManager.sessions?.get(d?.name);
+          ws.reader = s && !s.archivedAt && s.status === 'running' && s.createdAt === d.generation &&
+            s.codexThreadId && s.codexThreadId === d.threadId ? d : null;
+        }
+      } catch {}
     });
     if (sessionManager.list) ws.send(JSON.stringify({ event: 'session:snapshot', data: {
       stateEpoch: sessionManager.activity?.epoch, sessions: sessionManager.list(), shared: sessionManager.sync?.snapshot(),
     } }));
   });
+
+  // Body deltas are scoped to a single open reader. A slow or reconnecting
+  // reader recovers from /mobile; never queue a large transcript on the socket.
+  function sendAnswer(data) {
+    let frame;
+    for (const ws of wss.clients) {
+      const r = ws.reader;
+      if (ws.readyState !== 1 || !r || r.name !== data.name || r.generation !== data.generation ||
+          r.threadId !== data.threadId || ws.bufferedAmount > 128 * 1024) continue;
+      frame ||= JSON.stringify({ event: 'answer:delta', data });
+      ws.send(frame);
+    }
+  }
+  sessionManager.on('answer:delta', sendAnswer);
+  server.on('close', () => sessionManager.off('answer:delta', sendAnswer));
 
   function broadcast(event, data) {
     const message = JSON.stringify({ event, data });

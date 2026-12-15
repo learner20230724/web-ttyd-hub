@@ -17,7 +17,7 @@ async function findCodex(pid, depth = 0) {
     if (comm === 'codex') {
       const args = (await fs.readFile(`/proc/${pid}/cmdline`, 'utf8')).split('\0');
       if (args.includes('app-server') || args.includes('exec')) return null;
-      return { pid, files: await openedFiles(pid) };
+      return { pid, args, files: await openedFiles(pid) };
     }
     // Rust/Node can spawn a child from a worker thread, not the thread-group leader.
     const tasks = await fs.readdir(`/proc/${pid}/task`);
@@ -39,12 +39,27 @@ function daemonConnections(output) {
   }
   for (const socket of sockets.values()) {
     const peer = sockets.get(socket.peer);
-    if (!peer?.address.includes('/codex-daemon-')) continue;
+    if (!peer?.address.includes('/codex-daemon-') && !privateSocket.test(peer?.address)) continue;
     for (const pid of socket.pids) if (peer.pids.length === 1) peers.set(pid, { pid: peer.pids[0], socket: peer.address });
   }
   return peers;
 }
 function daemonPeers(output) { return new Map([...daemonConnections(output)].map(([pid, peer]) => [pid, peer.pid])); }
+
+const privateSocket = /^\/tmp\/ttyd-codex\.[a-zA-Z0-9]{10}\/app\.sock$/;
+async function paneServer(client, peer, args) {
+  const option = client.args.indexOf('--remote');
+  const url = client.args[option + 1];
+  if (option < 0 || !url?.startsWith('unix://') || !privateSocket.test(url.slice(7)) ||
+      !args.includes('--listen') || args[args.indexOf('--listen') + 1] !== url) return false;
+  // Codex can replace the requested socket with a link to its own private
+  // directory. Verify both CLI endpoints against the connected kernel peer.
+  const socket = url.slice(7);
+  const dir = await fs.stat(path.dirname(socket));
+  return dir.uid === process.getuid() && !(dir.mode & 0o077) &&
+    await fs.realpath(socket) === peer.socket &&
+    await fs.realpath('/proc/' + peer.pid + '/exe') === await fs.realpath('/proc/' + client.pid + '/exe');
+}
 
 async function metadata(filename) {
   const file = await fs.open(filename, 'r');
@@ -188,9 +203,14 @@ class LinuxCodexObserver {
     if (!daemonPid) return { detected: true, path: null };
     if (!this.daemons.has(daemonPid)) this.daemons.set(daemonPid, (async () => {
       const args = (await fs.readFile(`/proc/${daemonPid}/cmdline`, 'utf8')).split('\0');
-      return args.includes('app-server') && args.includes('--managed-daemon') ? openedFiles(daemonPid) : [];
-    })().catch(() => []));
-    const files = await this.daemons.get(daemonPid);
+      if (!args.includes('app-server')) return null;
+      const dedicated = !args.includes('--managed-daemon');
+      if (dedicated && !await paneServer(client, connection, args)) return null;
+      return { files: await openedFiles(daemonPid), dedicated, clientPid: client.pid };
+    })().catch(() => null));
+    const daemon = await this.daemons.get(daemonPid);
+    if (!daemon || daemon.dedicated && daemon.clientPid !== client.pid) return { detected: true, path: null };
+    const { files } = daemon;
     let rollout = await resolveRollout(files, title, true);
     if (!rollout && files.length) {
       // One read-only connection per resolution, always closed; never resume a
@@ -204,6 +224,11 @@ class LinuxCodexObserver {
         finally { clearTimeout(deadline); rpc.close(); }
       })());
       rollout = await this.loaded.get(key);
+    }
+    if (daemon.dedicated && !rollout && titleThreadPrefix(title)) {
+      // A new pane has a thread ID before there is a first rollout. Listen
+      // for its first turn, but publish nothing until the rollout matches.
+      return { detected: true, path: null, socket: connection.socket, prefix: titleThreadPrefix(title) };
     }
     return { detected: true, path: rollout, socket: rollout ? connection.socket : null };
   }
