@@ -57,7 +57,9 @@ test('incremental text is coalesced, scoped to a verified pane and never marks a
   assert.equal(read().completion, undefined);
   snapshot.activity.phase = 'interrupted'; assert.equal(read().interrupted, true);
   snapshot.lastAnswer = replyKey('turn', 'item'); assert.equal(read(), null);
-  activity.states.clear(); replies.prune(); assert.equal(replies.current.size, 0);
+  activity.states.clear(); replies.prune(); assert.equal(replies.current.size, 1);
+  replies.current.get('thread').started -= 5001;
+  replies.prune(); assert.equal(replies.current.size, 0);
 });
 
 test('same item IDs across turns map to different rows, with completion only from the rollout', () => {

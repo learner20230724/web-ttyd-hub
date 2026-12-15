@@ -55,12 +55,11 @@ class CodexQuestions {
     if (message.method === 'thread/status/changed' && p.status?.type === 'active' && typeof p.threadId === 'string') {
       for (const [name, watch] of entry.watching) {
         if (Date.now() - watch.at > 5000) { entry.watching.delete(name); continue; }
-        if (!p.threadId.startsWith(watch.prefix) || entry.attached.has(p.threadId)) continue;
-        // On a first turn the CLI creates its rollout just before this event.
-        // Recheck the pane and complete ID before joining a running thread.
-        void this.activity.verifyBinding(name).then(binding => {
-          if (binding?.socket === entry.socket && binding.threadId === p.threadId) return this.attach(entry, p.threadId);
-        }).catch(() => {});
+        if (p.threadId !== watch.threadId || entry.attached.has(p.threadId)) continue;
+        // Joining the pre-identified running thread must beat the first
+        // token. File verification runs alongside it and gates publication.
+        void this.attach(entry, p.threadId).catch(() => {});
+        void this.activity.verifyBinding(name).catch(() => {});
       }
     }
     if (entry.attached.has(p.threadId)) this.activity.replies?.receive(entry.socket, message);
@@ -83,11 +82,11 @@ class CodexQuestions {
       if (message.method.startsWith('thread/')) entry.attached.delete(p.threadId);
     }
   }
-  async watch(name, socket, prefix, busy = false) {
+  async watch(name, socket, threadId, busy = false) {
     const entry = await this.connection(socket);
-    entry.watching.set(name, { prefix, at: Date.now() });
+    entry.watching.set(name, { threadId, at: Date.now() });
     const binding = this.activity.binding(name);
-    if (busy && binding?.socket === socket && binding.threadId === prefix) await this.attach(entry, prefix);
+    if (busy && binding?.socket === socket && binding.threadId === threadId) await this.attach(entry, threadId);
   }
   async attach(entry, threadId) {
     // One subscription for input questions and answer events. Register before

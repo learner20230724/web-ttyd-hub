@@ -269,8 +269,8 @@ class CodexActivity {
         } catch { /* Structured task events and dialogue remain authoritative. */ }
       };
       if (!filename) {
-        if (observed.socket && observed.prefix && !session.archivedAt) {
-          void this.questions.watch(session.name, observed.socket, observed.prefix).catch(() => {});
+        if (observed.socket && observed.pendingThread && !session.archivedAt) {
+          void this.questions.watch(session.name, observed.socket, observed.pendingThread).catch(() => {});
         }
         await readScreen();
         this.states.delete(session.name);

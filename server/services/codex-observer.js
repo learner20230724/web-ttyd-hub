@@ -155,7 +155,7 @@ async function resolveRollout(files, title, shared = false) {
 
 // A resumed idle thread need not keep its rollout FD open. Resolve only among
 // threads loaded in the daemon to which this pane's client is actually connected.
-async function resolveLoadedRollout(title, rpc) {
+async function resolveLoadedRollout(title, rpc, allowPending = false) {
   if (typeof rpc.codexHome !== 'string' || !path.isAbsolute(rpc.codexHome)) return null;
   const ids = new Set(); let cursor;
   do {
@@ -168,7 +168,7 @@ async function resolveLoadedRollout(title, rpc) {
   const candidates = [];
   for (const id of ids) {
     const { thread } = await rpc.call('thread/read', { threadId: id, includeTurns: false }, 3000);
-    if (thread?.id !== id || thread.parentThreadId || !thread.path || !thread.cwd) continue;
+    if (thread?.id !== id || thread.ephemeral || thread.parentThreadId || !thread.path || !thread.cwd) continue;
     candidates.push({ path: thread.path, name: thread.name,
       meta: { id, cwd: thread.cwd, source: thread.source }, projectName: await projectName(thread.cwd) });
   }
@@ -179,6 +179,15 @@ async function resolveLoadedRollout(title, rpc) {
     fs.realpath(path.join(rpc.codexHome, 'sessions')).catch(() => null),
     fs.realpath(selected.path).catch(() => null),
   ]);
+  // A fresh CLI reports its assigned path before creating the first file.
+  // Only arm its ID on a verified private connection. No history or answer
+  // can be served until the ordinary file, metadata and turn checks pass.
+  if (allowPending && !filename && titleThreadPrefix(title) &&
+      path.resolve(selected.path).startsWith(path.join(rpc.codexHome, 'sessions') + path.sep) &&
+      selected.path.endsWith('-' + selected.meta.id + '.jsonl') &&
+      await fs.lstat(selected.path).then(() => false, e => e.code === 'ENOENT')) {
+    return { pendingThread: selected.meta.id };
+  }
   if (!root || !filename || !filename.startsWith(root + path.sep)) return null;
   const meta = await metadata(filename);
   return meta?.id === selected.meta.id && meta.cwd === selected.meta.cwd &&
@@ -219,16 +228,14 @@ class LinuxCodexObserver {
       if (!this.loaded.has(key)) this.loaded.set(key, (async () => {
         const rpc = new (require('./codex-rpc').CodexRpc)();
         const deadline = setTimeout(() => rpc.close(), 3500);
-        try { await rpc.connect(connection.socket); return await resolveLoadedRollout(title, rpc); }
+        try { await rpc.connect(connection.socket); return await resolveLoadedRollout(title, rpc, daemon.dedicated); }
         catch { return null; }
         finally { clearTimeout(deadline); rpc.close(); }
       })());
       rollout = await this.loaded.get(key);
     }
-    if (daemon.dedicated && !rollout && titleThreadPrefix(title)) {
-      // A new pane has a thread ID before there is a first rollout. Listen
-      // for its first turn, but publish nothing until the rollout matches.
-      return { detected: true, path: null, socket: connection.socket, prefix: titleThreadPrefix(title) };
+    if (rollout?.pendingThread) {
+      return { detected: true, path: null, socket: connection.socket, pendingThread: rollout.pendingThread };
     }
     return { detected: true, path: rollout, socket: rollout ? connection.socket : null };
   }

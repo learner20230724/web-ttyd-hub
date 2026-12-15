@@ -24,7 +24,7 @@ class CodexReplies {
           item.questions?.length || item.moderation || item.channel || !replyKey(p.turnId, item.id)) return;
       if (previous) clearTimeout(previous.timer);
       this.current.set(id, { socket, turn: p.turnId, item: item.id, key: replyKey(p.turnId, item.id),
-        text: '', offset: 0, version: 0 });
+        text: '', offset: 0, version: 0, started: Date.now() });
       if (item.text) this.append(id, item.text);
       return;
     }
@@ -87,7 +87,11 @@ class CodexReplies {
       if (reply && state.binding.socket === reply.socket && !state.completed &&
           state.lastAnswer !== reply.key && state.lastAnswer !== true) active.add(id);
     }
-    for (const id of this.current.keys()) if (!active.has(id)) this.forget(id);
+    for (const [id, reply] of this.current) {
+      // An idle observation may finish while a first turn is being verified.
+      // Keep the prefix private through that race, bounded by the binding TTL.
+      if (!active.has(id) && Date.now() - reply.started >= 5000) this.forget(id);
+    }
   }
   close() { for (const id of this.current.keys()) this.forget(id); }
 }

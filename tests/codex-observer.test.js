@@ -195,6 +195,16 @@ test('idle loaded thread resolves its closed rollout without new input; unrelate
   threads[0].path = other;
   assert.equal(await resolveLoadedRollout(id, rpc), null);
   threads[0].path = link;
+  await fs.unlink(file);
+  const title = id.slice(0, 29) + '...';
+  assert.equal(await resolveLoadedRollout(title, rpc), null);
+  assert.deepEqual(await resolveLoadedRollout(title, rpc, true), { pendingThread: id });
+  threads.push({ ...threads[0], id: id.slice(0, 29) + '7777777' });
+  assert.equal(await resolveLoadedRollout(title, rpc, true), null);
+  threads.pop();
+  threads[0].ephemeral = true;
+  assert.equal(await resolveLoadedRollout(title, rpc, true), null);
+  delete threads[0].ephemeral;
   await fs.writeFile(file, JSON.stringify({ type: 'session_meta', payload: { id: 'wrong', cwd, source: 'cli' } }) + '\n');
   assert.equal(await resolveLoadedRollout(id, rpc), null);
   assert(calls.every(x => ['thread/read', 'thread/loaded/list'].includes(x)), 'Discovery cannot resume a thread or submit input');
