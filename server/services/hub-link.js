@@ -24,7 +24,9 @@ module.exports = function createLink({ spawn, onStatus, timeout = 20000 }) {
       current = null;
       clearTimeout(deadline);
       fail(disconnected());
-      session.destroy();
+      // The HTTP/2 session owns this pipe. Closing the child while a write
+      // is pending can race a second GOAWAY on Node's JS stream adapter.
+      // Disconnect the underlying transport once and let it close its session.
       pipe.destroy();
       if (child.exitCode === null && !child.killed) child.kill();
       onStatus?.(false);
@@ -50,7 +52,10 @@ module.exports = function createLink({ spawn, onStatus, timeout = 20000 }) {
     const link = current || connect();
     await link.ready;
     if (link !== current) throw disconnected();
-    const stream = link.session.request({ ':method': 'CONNECT', ':authority': 'hub' });
+    const channel = link.session.request({ ':method': 'CONNECT', ':authority': 'hub' });
+    // A binary Duplex encodes HTTP/1 strings before the HTTP/2 stream
+    // coalesces headers and body, including uploads sent without a length.
+    const stream = Duplex.from({ readable: channel, writable: channel });
     // The HTTP/1 client asks its transport to configure the TCP socket.
     // Its actual transport is the SSH process, shared across streams.
     stream.setNoDelay = stream.setKeepAlive = () => stream;
@@ -63,7 +68,7 @@ module.exports = function createLink({ spawn, onStatus, timeout = 20000 }) {
         reject(disconnected());
       }
       stream.once('close', failed);
-      stream.once('response', headers => {
+      channel.once('response', headers => {
         if (headers[':status'] !== 200) return failed();
         stream.off('close', failed);
         clearTimeout(deadline);

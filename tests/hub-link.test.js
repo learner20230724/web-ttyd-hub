@@ -58,6 +58,10 @@ async function setup(t, prefix = '') {
     if (!authorized(req)) { res.writeHead(401).end(); return; }
     res.setHeader('Set-Cookie', 'local_test=private');
     if (req.url === prefix + '/api/sessions/one/input') return; // Disconnect after accepting input.
+    if (req.url === prefix + '/api/sessions/two/input' &&
+        (req.headers['transfer-encoding'] !== 'chunked' || req.headers['content-type'] !== 'application/json')) {
+      return res.writeHead(400).end();
+    }
     if (req.url === prefix + '/api/sessions/one/files') {
       const h = req.headers;
       if (h['content-type'] !== 'application/octet-stream' || !Number(h['content-length']) ||
@@ -86,7 +90,7 @@ async function setup(t, prefix = '') {
     const stream = await link.open();
     return new Promise((resolve, reject) => {
       const req = http.request({ path: url, method: body ? 'POST' : 'GET', createConnection: () => stream,
-        headers: { ...headers, ...(body && { 'Content-Type': 'application/octet-stream', 'Content-Length': body.length }),
+        headers: { ...headers, ...(Buffer.isBuffer(body) && { 'Content-Type': 'application/octet-stream', 'Content-Length': body.length }),
           ...extra },
       }, res => {
         const chunks = [];
@@ -95,7 +99,10 @@ async function setup(t, prefix = '') {
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data: Buffer.concat(chunks) }));
       });
       req.on('error', reject);
-      req.end(body);
+      if (Array.isArray(body)) {
+        for (const part of body) req.write(part);
+        req.end();
+      } else req.end(body);
     });
   }
   async function socket(url) {
@@ -150,6 +157,18 @@ test('conditional conversation refresh preserves status and device metadata', { 
   assert.equal(reply.data.length, 0);
 });
 
+test('chunked conversation requests preserve mixed string headers and binary bodies', { timeout: 15000 }, async t => {
+  const f = await setup(t);
+  const body = Buffer.from(JSON.stringify({ text: '恢复此会话 ✨'.repeat(4096) }));
+  // Split the UTF-8 message inside a multi-byte character, with no Content-Length.
+  const reply = await f.request('/api/sessions/two/input', [body.subarray(0, 10), body.subarray(10)],
+    { 'Content-Type': 'application/json' });
+  assert.equal(reply.status, 200);
+  assert.ok(reply.data.equals(body));
+  assert.equal((await f.request('/api/sessions')).status, 200);
+  assert.equal(f.children.length, 1);
+});
+
 test('unrelated paths never reach the local server', { timeout: 15000 }, async t => {
   const f = await setup(t);
   for (const p of ['/api/devices', '/api/sessions-extra', '/assets/other.js', '/']) {
@@ -162,18 +181,20 @@ test('unrelated paths never reach the local server', { timeout: 15000 }, async t
 
 test('interrupted input is never retried and a later request reconnects', { timeout: 15000 }, async t => {
   const f = await setup(t);
+  const ws = await f.socket('/ws');
+  const socketClosed = once(ws, 'close');
   const received = once(f.server, 'request');
   const interrupted = assert.rejects(f.request('/api/sessions/one/input', Buffer.from('one message')));
   await received;
   const child = f.children[0];
   const stopped = once(child, 'close');
   child.kill();
-  await Promise.all([interrupted, stopped]);
+  await Promise.all([interrupted, stopped, socketClosed]);
   assert.ok(f.statuses.includes(false));
   const result = await f.request('/api/sessions');
   assert.equal(result.status, 200);
   assert.equal(f.children.length, 2);
-  assert.deepEqual(f.paths, ['/api/sessions/one/input', '/api/sessions']);
+  assert.deepEqual(f.paths, ['/ws', '/api/sessions/one/input', '/api/sessions']);
 });
 
 test('failed startup rejects all waiting users and shutdown cannot start a new process', { timeout: 15000 }, async t => {

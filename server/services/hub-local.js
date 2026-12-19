@@ -115,8 +115,12 @@ mux.on('stream', (stream, headers) => {
     return stream.end();
   }
   stream.respond({ ':status': 200 });
-  stream.setNoDelay = stream.setKeepAlive = () => stream;
-  hub.emit('connection', stream);
+  // Encode status lines and headers before HTTP/2 batches them with binary
+  // content. Older Node releases can corrupt mixed string and Buffer writes.
+  const transport = Duplex.from({ readable: stream, writable: stream });
+  transport.setNoDelay = transport.setKeepAlive = () => transport;
+  transport.on('error', () => {}); // The browser can cancel an upgraded request.
+  hub.emit('connection', transport);
 });
 const pipe = Duplex.from({ readable: process.stdin, writable: process.stdout });
 pipe.on('error', () => process.exit(1));
