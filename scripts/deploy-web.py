@@ -16,6 +16,8 @@ def api(path='', data=None, method=None):
     request = urllib.request.Request(base + '/api/sessions' + path, data=None if data is None else json.dumps(data).encode(), headers=headers, method=method)
     with urllib.request.urlopen(request, timeout=15) as response: return json.load(response)
 
+if 'data/auto-program/server/index.js' in command('systemctl', 'show', service, '-p', 'ExecStart', '--value'):
+    raise SystemExit('This service runs the signed distribution. Publish via scripts/hub-update/publish.cjs (docs/deployment.md).')
 if command('systemctl', 'show', service, '-p', 'KillMode', '--value') != 'process':
     raise SystemExit('Refusing restart: configure KillMode=process to preserve tmux tasks first.')
 asset_helper = root / 'scripts' / 'retain-web-assets.cjs'

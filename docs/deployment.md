@@ -11,6 +11,28 @@
 
 模板使用 `KillMode=process`，只终止 Hub 主进程，由 Hub 清理 ttyd 和终端观察连接，保留 tmux 和其中的任务。已有部署应先检查停止策略，默认 `control-group` 会连同任务一起终止。此策略也意味着停止 Hub 后任务继续占用资源；彻底关闭任务应在归档中永久删除会话。会话 ID、名称和状态持久保存，Hub 重启会自动恢复入口并接续仍运行的 tmux；这不等于机器重启后恢复进程。`npm run deploy:web` 构建、重启并核对原 tmux PID 存活。
 
+## 每小时检查签名更新
+
+多机入口的网页由网关统一提供。各设备独立检查本机服务。选择在线更新时，发布端从指定提交生成正式程序包，设备每小时核对签名和版本。只更新程序，保留各机的账号、工作目录、会话、附件和服务配置。
+
+| 发布通道 | 包含的程序 |
+| --- | --- |
+| `agent` | Linux 和 macOS 的本机服务及连接程序 |
+| `windows` | Windows 服务、辅助脚本和 `/home-terminal/` 网页 |
+| `cloud` | 网关服务和共用网页 |
+
+**制作正式版本。** 在受信任的发布机上使用 Node.js 24，先安装项目和前端依赖，运行测试。将 Ed25519 私钥以 PKCS#8 PEM 格式保存在仓库外，由发布者独占读取。以下命令从当前提交构建并签名，输出目录应为新目录，版本号为递增正整数。
+
+```sh
+node scripts/hub-update/publish.cjs "$SIGNING_KEY" "$RELEASE_DIR" "$VERSION"
+```
+
+向受控的 HTTPS 静态目录先发布按摘要命名的三个压缩包，再发布每个通道的 `.sig` 和 `.json`。清单与签名须禁用缓存。推送源代码与发布正式版本是两个步骤。使用独立运行目录的网关通过签名包发布，`npm run deploy:web` 仅适用于直接从源码目录启动的站点。
+
+**安装检查程序。** 先核对 `scripts/hub-update/` 中对应平台适配器的服务名、目录、端口和启动方式。将 `check.cjs`、`sessions.cjs`、平台适配器、受信发布者的 SPKI 公钥 `publisher.pem` 和 `source.json` 放在只有运行账号可写的独立目录。`source.json` 的 `url` 填写以斜杠结尾的 HTTPS 发行目录。通过系统定时器执行 `node /absolute/path/check.cjs linux`，其他适配器分别传入 `mac`、`windows` 或 `cloud`。首次迁移网关，可用 `cloud --seed` 在空的 `data/auto-program` 预装，切换启动入口时保留原工作目录、环境、状态文件和终端进程，随后运行一次普通检查。
+
+**检查结果。** 查看检查程序目录下的 `last.json` 和 `current.json`。同版本跳过下载和重启。家庭设备有运行会话时先缓存版本，等待空闲检查。网关另核对 tmux 进程、任务状态与待处理请求。切换后检查服务，失败恢复原文件。检查程序、运行时与依赖独立维护，发布前须核对依赖兼容性。
+
 ### CC Switch Web 供应商选择（Linux，可选）
 
 设置 `HUB_CODEX_EXE` 为可执行的 `deploy/cc-switch-codex.py` 绝对路径，新建或重新启动的 Codex 终端启动时会读取面板中的当前选项。该脚本需要 Python 3.11+。在面板中填入支持 OpenAI Responses API 的供应商地址、API Key 和模型名，保存并启用，再从 Hub 创建 Codex 终端。切回 ID 为 `hub-original-login` 的「Terminal Hub 原有登录」卡片可恢复 Hub 原有的 Codex 登录和默认模型。
