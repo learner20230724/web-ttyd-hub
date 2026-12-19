@@ -253,6 +253,7 @@ watch(nativeKey, async key => {
   const stopCompletionWatch = watch(() => [currentSession.value?.activity?.completed, currentSession.value?.activity?.contentRevision], refreshRead, { flush: 'post' });
   term.onScroll(() => store.markRead());
   const input = (type, data) => {
+    if (element.closest('[inert]')) return;
     resetWheel();
     if (send({ type, data }) && !joined.value) term.scrollToBottom();
   };
@@ -326,7 +327,7 @@ watch(nativeKey, async key => {
     return true;
   });
   const paste = event => {
-    if (browsing.value || !ready || !confirmedSession()) return;
+    if (element.closest('[inert]') || browsing.value || !ready || !confirmedSession()) return;
     if (canAttach.value && imagePicker.value?.paste(event)) { term.focus(); return; }
     const text = event.clipboardData?.getData('text/plain');
     if (text === undefined) return;

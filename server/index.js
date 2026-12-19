@@ -19,6 +19,7 @@ const access = require('./services/access-control')();
 app.use(access.middleware);
 server.on('upgrade', access.upgrade);
 
+const deviceTerminals = require('./services/device-terminals')(app, server, HOST, process.env.HUB_DEVICES_FILE);
 app.use(express.json());
 
 const sessionManager = new SessionManager(TTYD_PORT_START, TTYD_PORT_END, process.env.HUB_STATE_FILE || path.join(process.env.TMUX_TMPDIR || path.join(__dirname, '..', 'data'), 'sessions.json'));
@@ -111,6 +112,7 @@ sessionManager.restore().then(() => {
 
 // Cleanup on exit
 function cleanup() {
+  deviceTerminals.close();
   terminalStreams?.close();
   console.log('\nCleaning up ttyd processes...');
   sessionManager.cleanup();

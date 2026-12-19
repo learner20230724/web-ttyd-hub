@@ -101,7 +101,7 @@ watch([query, pages, () => props.terminal], ([value], [old]) => {
   if (value) debounce = setTimeout(() => search(token, match.value), 140)
 })
 function shortcut(e) {
-  if (props.terminal || e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey ||
+  if (props.terminal || pane.value?.closest('[inert]') || e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey ||
       (!props.archival && document.querySelector('.modal-overlay'))) return
   e.preventDefault()
   field.value?.focus()

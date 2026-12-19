@@ -179,3 +179,15 @@ Linux 新启动的 Codex 使用进程级 `tui.terminal_title=["thread-id"]`，�
 在现有 HTTPS 终端站点的 `import browser_login ttyd /_access` 后引入 `import /data-main/apps/vl-web/site.caddy`，验证并热重载 Caddy。访问同站点的 `/vl/`，已登录的浏览器直接进入中文 VL。网页、令牌和 WebSocket 共用终端登录验证。后端仅监听私有 Unix 套接字。服务以专用账号在隔离的文件系统与网络中运行。
 
 每个标签页独立启动编辑器，共用这个终端账号的专用工作区。按 Ctrl+G 找文件，按 i 编辑，按 Ctrl+S 保存。触屏可使用底部的找文件、Esc 和保存键。刷新后重新打开已保存的文件。
+
+## 在同一个 Hub 切换设备
+
+单人使用的 Linux Hub 可以在原有登录保护下增加设备导航。选择本机回到原有会话。选择远端会进入该设备的交互式终端。切换、关闭页面和断开浏览器连接会保留远端终端，输入 `exit` 退出当前 shell。Hub 服务重启会结束远端连接，长任务可在目标机的 tmux 中运行。
+
+Hub 只监听回环地址。把 `HUB_DEVICES_FILE` 指向服务账号独有的配置文件，文件与 `sshConfig` 指定的 OpenSSH 配置都使用绝对路径，权限设为 0600。未启用设备配置时保留原有单机界面。
+
+- `origins` 列出允许的 HTTPS 来源，不带末尾斜杠。反向代理在验证登录后为 `/api/devices` 和 `/ws/devices/*` 覆盖写入 `X-Hub-Device-Proxy`，值与 `proxyToken` 相同。使用至少 32 字节的随机数转为十六进制，放在代理和服务各自的私有配置中。保留相互匹配的 Host、Origin 和 X-Forwarded-Proto。所有可登录到这个入口的用户共享同一组授权与终端。
+- `devices` 是按显示顺序排列的数组。每项有唯一的 `id` 和 `label`。恰好一项带 `"local": true`。远端用 `alias` 对应专用 OpenSSH 配置中的已授权目标，省略时显示未接入。
+- 在服务端核验每个目标的主机公钥和独立登录身份。只允许公钥登录，不转发代理。跳板机同样需要验证目标身份并限制允许转发的终点。设备清单、登录材料与服务配置都留在源码仓库之外。
+
+部署前运行 `node --test tests/device-terminals.test.js`。构建后运行 `node tests/device-navigation-browser.cjs`，验证切换、断线和原有输入。部署后先验证退出登录状态无法读取名单和连接终端，再逐台核对主机名和重连后的工作目录。

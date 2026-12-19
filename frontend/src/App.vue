@@ -2,6 +2,8 @@
 import { computed, ref, provide, nextTick, watch, defineAsyncComponent, onBeforeUnmount } from "vue";
 import { draftKey } from './utils/session-drafts.mjs';
 import { scopedStorageKey } from './utils/session-metadata.mjs';
+import DeviceNav from "./components/DeviceNav.vue";
+const RemoteTerminal = defineAsyncComponent(() => import("./components/RemoteTerminal.vue"));
 import Sidebar from "./components/Sidebar.vue";
 import MobileTerminal from "./components/MobileTerminal.vue";
 const TerminalView = defineAsyncComponent(() => import("./components/TerminalView.vue"));
@@ -11,6 +13,12 @@ import { useSessionStore } from "./stores/sessions";
 import ttydIcon from "./assets/ttyd-hub-icon.png";
 
 const store = useSessionStore();
+const remote = ref(null);
+const devices = ref(null);
+function selectDevice(target) {
+  cancelOpening();
+  remote.value = target;
+}
 const sidebarCollapsed = ref(window.innerWidth <= 768);
 const showCreateDialog = ref(false);
 const historyOnly = ref(false);
@@ -142,7 +150,10 @@ function handleMobileOverlayClick() {
 
 <template>
   <div class="app-layout">
-    <header class="toolbar glass">
+    <DeviceNav ref="devices" :target="remote" @select="selectDevice" />
+    <RemoteTerminal v-if="remote" :key="remote.id" :device="remote"
+      @return="devices.home()" @interact="devices.finish()" @refresh="devices.refresh()" />
+    <header v-show="!remote" class="toolbar glass">
       <button v-if="store.updateAvailable" class="icon-btn" @click="updatePage">更新</button>
       <div class="toolbar-left">
         <button
@@ -204,7 +215,7 @@ function handleMobileOverlayClick() {
       </div>
     </header>
 
-    <div class="main-area">
+    <div class="main-area" v-show="!remote" :inert="Boolean(remote)">
       <!-- Mobile Overlay -->
       <div
         class="sidebar-overlay"
@@ -220,15 +231,15 @@ function handleMobileOverlayClick() {
       />
 
       <!-- A view switch removes the reader DOM, not the session's in-flight work. -->
-      <MobileTerminal :active="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="useReader && view !== 'answer'" :suspended="showCreateDialog" :refresh-trigger="readingRefresh" :font-size="useReader ? currentSize : readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="useReader && !showCreateDialog && (!isMobile || sidebarCollapsed)"
+      <MobileTerminal :active="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="useReader && view !== 'answer'" :suspended="showCreateDialog || Boolean(remote)" :refresh-trigger="readingRefresh" :font-size="useReader ? currentSize : readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!remote && useReader && !showCreateDialog && (!isMobile || sidebarCollapsed)"
         @show-execution="selectView('full'); navigationOpen ||= $event" @show-terminal="selectView('terminal')" />
       <TerminalView v-if="!useReader && !showCreateDialog" ref="terminal" :full="runningCodex && view === 'full'" :mobile="isMobile"
-        :positions="readingPositions" :font-size="runningCodex ? fullSize : 15" :visible="!isMobile || sidebarCollapsed"
+        :positions="readingPositions" :font-size="runningCodex ? fullSize : 15" :visible="!remote && (!isMobile || sidebarCollapsed)"
         @ready="terminalReady" @offline="cancelOpening" @compose-files="composeFiles" @create="openDialog()" />
     </div>
 
     <CreateDialog v-if="showCreateDialog" :history-only="historyOnly" @close="showCreateDialog = false" />
-    <Toast ref="toastRef" />
+    <Toast v-show="!remote" ref="toastRef" />
   </div>
 </template>
 
