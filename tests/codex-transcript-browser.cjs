@@ -258,7 +258,7 @@ const { chromium } = require('playwright');
     await page.goto(url); await page.getByText('归档（0）', { exact: true }).click();
     await page.getByRole('button', { name: '查看历史全文' }).click();
     await page.getByLabel('Codex 项目目录').selectOption(project);
-    await page.getByLabel('选择 Codex 历史会话').selectOption(id);
+    await page.locator('label.history-row').filter({ has: page.locator(`input[value="${id}"]`) }).click();
     await page.getByRole('button', { name: '只读查看全文' }).click();
     await page.waitForFunction(() => {
       const text = document.querySelector('.transcript')?.textContent;

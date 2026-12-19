@@ -5,7 +5,11 @@ the target first. Open **New Session** on that device, choose Codex and a
 project, then start a new conversation or resume an existing one. The selected
 Hub on Linux, macOS or Windows supplies the project list, history, account
 usage and session state. Matching project names on two devices remain separate.
-History can be searched by title/UUID, paged, and previewed before opening it.
+Selecting a project immediately lists its history, most recently updated first.
+The default is a blank session. Select any row to see a preview, then choose
+**Resume / Open** to continue. Use search to filter by title or UUID, or load
+more after 50 rows. Switching projects clears the filter and selection.
+The read-only archive uses the same list without the blank-session option.
 The preview contains only recent user/assistant text, never analysis, developer
 instructions or tool output; text is escaped rather than rendered as HTML.
 

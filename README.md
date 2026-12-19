@@ -62,7 +62,7 @@ Linux 首次连接、刷新和重连时，从 tmux 恢复最多 20,000 行保留
 
 ## 新建 Codex 或普通终端
 
-在 Linux、macOS 和 [原生 Windows](docs/windows.md) 上，新建会话时默认选择 **Codex**。选定项目后可新建空白会话，也可按标题或编号查找历史对话，预览后在原目录恢复。Hub 会优先复用已有终端。普通终端可从目标机支持的 Shell 中选择。详见[项目与历史会话选择](docs/codex-history.md)。
+在 Linux、macOS 和 [原生 Windows](docs/windows.md) 上，新建会话时默认选择 **Codex**。选定项目后，默认选中「新建空白会话」，下方按最近更新时间列出历史。点任意一行预览，点「恢复 / 打开会话」在原目录继续。会话较多时可按标题或编号筛选。Hub 会优先复用已有终端。普通终端可从目标机支持的 Shell 中选择。详见[项目与历史会话选择](docs/codex-history.md)。
 
 每台使用 Codex 的设备都需要单独安装并配置 Codex。服务可从 `PATH` 查找程序，也可用 `HUB_CODEX_EXE` 指定路径。新建和恢复默认遵循目标机自己的 Codex 沙箱与审批设置，已有进程保留启动时的权限。
 
