@@ -32,7 +32,7 @@ test('Codex launcher loads interactive shell proxy settings before running the c
     assert.equal(old.ready, null);
     assert.equal(old.proxy, null);
     const fixed = run(command.slice(1));
-    assert.deepEqual(fixed, { args: ['-c', 'tui.terminal_title=["thread-id"]', '--no-alt-screen', '--yolo'], ready: 'loaded', proxy: 'http://127.0.0.1:19799' });
+    assert.deepEqual(fixed, { args: ['-c', 'tui.terminal_title=["thread-id"]', '--no-alt-screen', ...(process.env.HUB_CODEX_YOLO === '1' ? ['--yolo'] : [])], ready: 'loaded', proxy: 'http://127.0.0.1:19799' });
   } finally {
     process.env.PATH = originalPath;
     manager.cleanup();
@@ -74,7 +74,7 @@ test('Codex starts once with --yolo, survives clients and Hub restart, and exits
     `process.stdin.resume(); process.stdin.on('data', data => { if(data.toString().includes('exit-fixture')) process.exit(0); });\n`, { mode: 0o755 });
   const ports = [await freePort(), await freePort()];
   const env = { ...process.env, PATH: bin + path.delimiter + process.env.PATH, TMUX_TMPDIR: tmp,
-    HUB_STATE_FILE: path.join(tmp, 'sessions.json'), HUB_CODEX_TEST_LOG: log, CODEX_HOME: codexHome,
+    HUB_STATE_FILE: path.join(tmp, 'sessions.json'), HUB_CODEX_YOLO: '1', HUB_CODEX_TEST_LOG: log, CODEX_HOME: codexHome,
     HOST: '127.0.0.1', PORT: String(await freePort()),
     TTYD_PORT_RANGE_START: String(Math.min(...ports)), TTYD_PORT_RANGE_END: String(Math.max(...ports)) };
   delete env.TMUX;

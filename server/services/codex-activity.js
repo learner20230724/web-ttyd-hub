@@ -5,10 +5,19 @@ const fs = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { CodexReplies, replyKey, internalText } = require('./codex-replies');
-const { LinuxCodexObserver, resolveRollout, terminalStatus } = require('./codex-observer');
+const { LinuxCodexObserver, MacCodexObserver, resolveRollout, terminalStatus } = require('./codex-observer');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const run = promisify(execFile);
+const isMac = process.platform === 'darwin';
+const paneFormat = isMac
+  ? '#{pane_pid}\t#{pane_id}\t#{@ttyd_codex_dir}\t#{pane_current_command}\t#{pane_title}'
+  : '#{pane_pid}\t#{pane_id}\t#{pane_title}';
+function parsePane(row) {
+  const [pid, id, ...parts] = row.split('\t');
+  const token = isMac ? parts.shift() : '', command = isMac ? parts.shift() : '';
+  return { pid, id, token, command, title: parts.join('\t') };
+}
 
 function setPhase(state, phase, timestamp) {
   state.phase = phase;
@@ -198,7 +207,7 @@ async function consumeRollout(state, size) {
   }
 }
 class CodexActivity {
-  constructor(manager, { observer = new LinuxCodexObserver(), interval = 1500 } = {}) {
+  constructor(manager, { observer = isMac ? new MacCodexObserver() : new LinuxCodexObserver(), interval = 1500 } = {}) {
     this.epoch = require('node:crypto').randomUUID(); this.versions = new Map();
     this.manager = manager; this.states = new Map(); this.polling = null; this.updates = new Map();
     this.snapshots = new Map();
@@ -256,7 +265,7 @@ class CodexActivity {
     try {
       const observed = session.status !== 'running' || !pane ? { detected: false, path: null }
         : windowsPaths ? { detected: Boolean(windowsPaths[pane.pid]), path: await resolveRollout(windowsPaths[pane.pid] || [], '', false) }
-        : await this.observer.observe(pane.pid, pane.title);
+        : await this.observer.observe(pane.pid, pane.title, pane);
       const filename = observed.path;
       let screenPhase = null;
       const readScreen = async () => {
@@ -349,8 +358,11 @@ class CodexActivity {
         const { stdout } = await run(process.env.HUB_PYTHON || 'python', [require('node:path').join(__dirname, '../../scripts/windows-rollouts.py'), ...[...panes.values()].map(p => p.pid)], { timeout: 8000, windowsHide: true, encoding: 'utf8' });
         windowsPaths = JSON.parse(stdout);
       } else {
-        const { stdout } = await run('tmux', ['list-panes', '-a', '-F', '#{session_name}\t#{pane_pid}\t#{pane_id}\t#{pane_title}'], { timeout: 3000 });
-        panes = new Map(stdout.trim().split('\n').map(line => { const [name, pid, id, ...title] = line.split('\t'); return [name, { pid, id, title: title.join('\t') }]; }));
+        const { stdout } = await run('tmux', ['list-panes', '-a', '-F', '#{session_name}\t' + paneFormat], { timeout: 3000 });
+        panes = new Map(stdout.trimEnd().split('\n').map(line => {
+          const tab = line.indexOf('\t');
+          return [line.slice(0, tab), parsePane(line.slice(tab + 1))];
+        }));
         await this.observer.begin();
       }
       await Promise.all([...this.manager.sessions.values()].map(session => this.update(session, panes.get(session.name), windowsPaths)));
@@ -417,12 +429,11 @@ class CodexActivity {
     if (process.platform === 'win32') return null;
     const session = this.manager.getSession(name);
     if (session.status !== 'running' || session.archivedAt) return null;
-    const { stdout } = await run('tmux', ['list-panes', '-t', `=${name}`, '-F', '#{pane_pid}\t#{pane_id}\t#{pane_title}'], { timeout: 3000 });
+    const { stdout } = await run('tmux', ['list-panes', '-t', `=${name}`, '-F', paneFormat], { timeout: 3000 });
     const rows = stdout.trim().split('\n');
     if (rows.length !== 1) return null;
-    const [pid, id, ...title] = rows[0].split('\t');
     await this.observer.begin();
-    await this.update(session, { pid, id, title: title.join('\t') });
+    await this.update(session, parsePane(rows[0]));
     return this.binding(name);
   }
   close() {

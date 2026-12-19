@@ -1,7 +1,10 @@
 # Project and Codex history picker
 
-The New Session dialog supports **Windows and Linux**. Choose Codex, select a
-project, then either create a blank conversation or choose an existing one.
+When the [device bar](deployment.md#在同一个-hub-切换设备) is present, select
+the target first. Open **New Session** on that device, choose Codex and a
+project, then start a new conversation or resume an existing one. The selected
+Hub on Linux, macOS or Windows supplies the project list, history, account
+usage and session state. Matching project names on two devices remain separate.
 History can be searched by title/UUID, paged, and previewed before opening it.
 The preview contains only recent user/assistant text, never analysis, developer
 instructions or tool output; text is escaped rather than rendered as HTML.
@@ -22,10 +25,12 @@ instructions or tool output; text is escaped rather than rendered as HTML.
 
 ## Resume behavior
 
-The backend validates the selected UUID, project directory and rollout metadata,
-then launches `codex resume <UUID> --yolo` in that project. Like new Codex sessions,
-resumed sessions disable the Codex sandbox and approval prompts: only trusted
-users should have access to this service.
+The target validates the selected UUID, project directory and rollout metadata
+before running `codex resume <UUID>` in that directory. New and resumed sessions
+use the target account’s Codex approval and sandbox settings by default.
+Only legacy installations that explicitly require unrestricted execution
+should set `HUB_CODEX_YOLO=1` on the target. It disables both protections for
+future launches. Leave it unset on new machines.
 
 If that thread already has a Hub terminal, opening it reuses the terminal,
 reconnects a stopped terminal, or restores an unexpired Hub archive. Concurrent
@@ -46,9 +51,8 @@ tests use real tmux/ttyd with a fake Codex executable, without model requests.
 After `npm run build`, run `node tests/codex-picker-browser.cjs` for the dialog's
 Windows/Linux API variants and mobile layout. CI runs on both operating systems.
 
-Deploy the backend and rebuild the frontend with the existing `HUB_BASE_PATH`.
-Restart only the Hub, not its terminal workers or tmux server. For the existing
-Windows deployment, use its local `deploy/manage-windows.ps1 restart-hub` from
-an appropriately authorized PowerShell. Linux uses `npm run deploy:web` with the
-existing systemd deployment configuration. No APK rebuild is needed for this
-online UI change. Deployment is separate from publishing source to GitHub.
+Deploy matching backend versions on the gateway and each target. Rebuild the
+gateway frontend with its configured `HUB_BASE_PATH`. Restart the Hub service
+while preserving terminal workers and tmux. Verify that switching between two
+devices with similarly named projects opens the selected device’s history and
+working directory. See [Windows](windows.md) for native Windows targets.

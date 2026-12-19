@@ -3,7 +3,7 @@ import { computed, ref, provide, nextTick, watch, defineAsyncComponent, onBefore
 import { draftKey } from './utils/session-drafts.mjs';
 import { scopedStorageKey } from './utils/session-metadata.mjs';
 import DeviceNav from "./components/DeviceNav.vue";
-const RemoteTerminal = defineAsyncComponent(() => import("./components/RemoteTerminal.vue"));
+import { remotePage } from './utils/base.mjs';
 import Sidebar from "./components/Sidebar.vue";
 import MobileTerminal from "./components/MobileTerminal.vue";
 const TerminalView = defineAsyncComponent(() => import("./components/TerminalView.vue"));
@@ -13,18 +13,23 @@ import { useSessionStore } from "./stores/sessions";
 import ttydIcon from "./assets/ttyd-hub-icon.png";
 
 const store = useSessionStore();
-const remote = ref(null);
 const devices = ref(null);
-function selectDevice(target) {
-  cancelOpening();
-  remote.value = target;
+const admitted = ref(!remotePage);
+const waiting = computed(() => remotePage && (!admitted.value || !store.loaded || store.cachedSnapshot || store.connectionIssue));
+function activate() {
+  if (admitted.value) return;
+  admitted.value = true;
+  store.init();
+}
+function retryDevice() {
+  if (admitted.value) store.fetchSessions().catch(() => {});
 }
 const sidebarCollapsed = ref(window.innerWidth <= 768);
 const showCreateDialog = ref(false);
 const historyOnly = ref(false);
 function openDialog(history = false) { historyOnly.value = history; showCreateDialog.value = true; }
 const toastRef = ref(null);
-const readingKey = 'web-ttyd-hub.mobile-reading.v1';
+const readingKey = scopedStorageKey('web-ttyd-hub.mobile-reading.v1');
 let savedReading = {};
 try { savedReading = JSON.parse(localStorage.getItem(readingKey)) || {}; } catch {}
 const navigationOpen = ref(false);
@@ -131,7 +136,8 @@ watch([() => store.current, () => store.loaded], ([name, loaded]) => {
 }, { immediate: true });
 
 provide("toast", toastRef);
-store.init();
+if (admitted.value) store.init();
+watch(waiting, paused => { if (paused) cancelOpening(); }, { flush: 'sync' });
 
 function updatePage() { window.dispatchEvent(new Event('pagehide')); location.reload(); }
 
@@ -150,10 +156,10 @@ function handleMobileOverlayClick() {
 
 <template>
   <div class="app-layout">
-    <DeviceNav ref="devices" :target="remote" @select="selectDevice" />
-    <RemoteTerminal v-if="remote" :key="remote.id" :device="remote"
-      @return="devices.home()" @interact="devices.finish()" @refresh="devices.refresh()" />
-    <header v-show="!remote" class="toolbar glass">
+    <DeviceNav ref="devices" :waiting="waiting" :failed="store.connectionIssue" @activate="activate" @retry="retryDevice" />
+    <div v-if="admitted" class="hub-workspace" :inert="waiting" v-show="!waiting"
+      @click.capture="devices?.interact($event)">
+    <header class="toolbar glass">
       <button v-if="store.updateAvailable" class="icon-btn" @click="updatePage">更新</button>
       <div class="toolbar-left">
         <button
@@ -215,7 +221,7 @@ function handleMobileOverlayClick() {
       </div>
     </header>
 
-    <div class="main-area" v-show="!remote" :inert="Boolean(remote)">
+    <div class="main-area">
       <!-- Mobile Overlay -->
       <div
         class="sidebar-overlay"
@@ -231,15 +237,16 @@ function handleMobileOverlayClick() {
       />
 
       <!-- A view switch removes the reader DOM, not the session's in-flight work. -->
-      <MobileTerminal :active="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="useReader && view !== 'answer'" :suspended="showCreateDialog || Boolean(remote)" :refresh-trigger="readingRefresh" :font-size="useReader ? currentSize : readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!remote && useReader && !showCreateDialog && (!isMobile || sidebarCollapsed)"
+      <MobileTerminal :active="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="useReader && view !== 'answer'" :suspended="showCreateDialog || waiting" :refresh-trigger="readingRefresh" :font-size="useReader ? currentSize : readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!waiting && useReader && !showCreateDialog && (!isMobile || sidebarCollapsed)"
         @show-execution="selectView('full'); navigationOpen ||= $event" @show-terminal="selectView('terminal')" />
       <TerminalView v-if="!useReader && !showCreateDialog" ref="terminal" :full="runningCodex && view === 'full'" :mobile="isMobile"
-        :positions="readingPositions" :font-size="runningCodex ? fullSize : 15" :visible="!remote && (!isMobile || sidebarCollapsed)"
+        :positions="readingPositions" :font-size="runningCodex ? fullSize : 15" :visible="!waiting && (!isMobile || sidebarCollapsed)"
         @ready="terminalReady" @offline="cancelOpening" @compose-files="composeFiles" @create="openDialog()" />
     </div>
 
     <CreateDialog v-if="showCreateDialog" :history-only="historyOnly" @close="showCreateDialog = false" />
-    <Toast v-show="!remote" ref="toastRef" />
+    <Toast ref="toastRef" />
+    </div>
   </div>
 </template>
 
@@ -267,6 +274,7 @@ function handleMobileOverlayClick() {
   .brand-logo { display:none; }
 }
 
+.hub-workspace { display: contents; }
 .app-layout {
   height: 100vh;
   height: 100dvh;

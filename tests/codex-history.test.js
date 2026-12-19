@@ -100,6 +100,14 @@ test('Resume IDs round-trip in durable state and launch arguments are injection-
   const state = new SessionState(path.join(f.tmp, 'state.json'));
   state.save([{ name: 'resume-test', displayName: 'Resume', shell: 'codex', cwd: f.a, resumeThreadId: id(1), codexThreadId: id(1), status: 'stopped', createdAt: new Date().toISOString() }]);
   assert.equal(state.read()[0].resumeThreadId, id(1));
+  const prior = process.env.HUB_CODEX_YOLO;
+  t.after(() => { if (prior === undefined) delete process.env.HUB_CODEX_YOLO; else process.env.HUB_CODEX_YOLO = prior; });
+  delete process.env.HUB_CODEX_YOLO;
+  assert.deepEqual(codexArgs(id(1)), ['resume', id(1)]);
+  assert.deepEqual(codexArgs(), []);
+  process.env.HUB_CODEX_YOLO = '0';
+  assert.deepEqual(codexArgs(), []);
+  process.env.HUB_CODEX_YOLO = '1';
   assert.deepEqual(codexArgs(id(1)), ['resume', id(1), '--yolo']);
   assert.deepEqual(codexArgs(), ['--yolo']);
   assert.throws(() => codexArgs('--last; touch /tmp/bad'));

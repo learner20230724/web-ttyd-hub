@@ -1,94 +1,149 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const http = require('node:http');
-const { EventEmitter, once } = require('node:events');
 const express = require('express');
 const WebSocket = require('ws');
 const devices = require('../server/services/device-terminals');
 
-const proxyToken = randomBytes(32).toString('hex');
 const config = {
   origins: ['https://test.invalid', 'https://lab.invalid'],
-  proxyToken, sshConfig: '/private/test-ssh',
+  proxyToken: randomBytes(32).toString('hex'), sshConfig: '/private/test-ssh',
   devices: [
     { id: 'home', label: '本机', local: true },
-    { id: 'work', label: '工作台', alias: 'test-work' },
-    { id: 'studio', label: '工坊', alias: 'test-studio' },
+    { id: 'work', label: '工作台', alias: 'test-work', command: 'node hub-local.js 17861 auth.json' },
+    { id: 'studio', label: '工坊', alias: 'test-studio', command: 'node hub-local.js 17862 auth.json /home-terminal', base: '/home-terminal' },
     { id: 'empty', label: '备用机' },
   ],
 };
-const headers = {
-  host: 'test.invalid', 'x-hub-device-proxy': proxyToken,
-  'x-forwarded-proto': 'https', origin: 'https://test.invalid',
-};
-
-class FakePty extends EventEmitter {
-  constructor(args) { super(); this.args = args; this.inputs = []; }
-  onData(fn) { this.on('data', fn); }
-  onExit(fn) { this.on('exit', fn); }
-  write(data) { this.inputs.push(data); this.emit('input'); }
-  resize(cols, rows) { this.size = { cols, rows }; this.emit('size'); }
-  kill() { this.killed = true; }
-  complete(exitCode) { this.emit('exit', { exitCode }); }
+function headers(custom) {
+  const h = {
+    host: 'test.invalid', 'x-forwarded-proto': 'https', 'x-hub-device-proxy': config.proxyToken,
+    origin: 'https://test.invalid', cookie: 'browser=synthetic', authorization: 'Basic synthetic', ...custom,
+  };
+  for (const k of Object.keys(h)) if (h[k] === null) delete h[k];
+  return h;
 }
-
-async function setup(t, { disabled = false, fail = false } = {}) {
-  const app = express(), server = http.createServer(app);
-  // Reproduce the existing normalized mount point, both for HTTP and upgrade requests.
-  const normalize = req => { req.url = req.url.replace(/^\/hub(?=\/)/, ''); };
-  app.use((req, _res, next) => { normalize(req); next(); });
-  server.on('upgrade', normalize);
-  const processes = [];
-  const handler = devices.install(app, server, disabled ? null : devices.validate(config), args => {
-    if (fail) throw new Error('sensitive-test-message');
-    const proc = new FakePty(args);
-    processes.push(proc);
-    return proc;
-  });
-  app.get('/terminal/example', (req, res) => res.json({ forwarded: !!req.headers['x-hub-device-proxy'] }));
+async function listen(server) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const port = server.address().port;
+  return server.address().port;
+}
+
+// Only the SSH executable is substituted. Each enrolled machine gets an isolated
+// HTTP + WS endpoint and uses the real local adapter via the real multiplexed link.
+async function setup(t, { disabled = false, offline = false, dropInput = false } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'device-hub-'));
+  const auth = path.join(dir, 'auth.json');
+  fs.writeFileSync(auth, JSON.stringify({ cookieKey: randomBytes(32).toString('hex') }), { mode: 0o600 });
+  const endpoints = new Map(), calls = [], processes = [];
+  const app = express(), server = http.createServer(app);
+  const wss = new WebSocket.Server({ noServer: true });
+  for (const d of config.devices.filter(row => row.alias)) {
+    const hub = http.createServer((req, res) => {
+      const h = req.headers;
+      if (h['x-hub-device-proxy'] || h.authorization || !h.cookie?.startsWith('hub_windows_auth=')) {
+        return res.writeHead(403).end();
+      }
+      res.setHeader('Set-Cookie', 'local=synthetic');
+      calls.push({ id: d.id, method: req.method, path: req.url });
+      const root = (d.base || '') + '/terminal/chat';
+      if (req.url === root + '/') {
+        const body = '<!doctype html><link href="' + root + '/vendor/xterm.css"><script src="' +
+          root + '/vendor/xterm.js"></script><script>new WebSocket("ws://"+location.host+"' + root + '/ws")</script>';
+        return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }).end(body);
+      }
+      if (req.url.endsWith('/chat/files')) {
+        if (h['x-ttyd-generation'] !== 'first' || h['x-ttyd-thread'] !== '' ||
+            h['content-type'] !== 'application/octet-stream') return res.writeHead(409).end();
+        res.writeHead(201);
+        return req.pipe(res);
+      }
+      if (req.url.endsWith('/chat/mobile') && h['if-none-match'] === '"known"' && h['x-ttyd-delta'] === 'fields-v1') {
+        return res.writeHead(304, { ETag: '"known"', 'X-TTYD-State': d.id }).end();
+      }
+      if (req.url.endsWith('/chat/input')) {
+        if (dropInput) return;
+        if (h['content-type'] !== 'application/json') return res.writeHead(415).end();
+        let body = '';
+        req.setEncoding('utf8').on('data', chunk => body += chunk);
+        return req.on('end', () => res.end(d.id + ':' + body));
+      }
+      res.end(d.id + ':' + req.url);
+    });
+    hub.on('upgrade', (req, socket, head) => {
+      if (req.headers['x-hub-device-proxy'] || req.headers.authorization ||
+          !req.headers.cookie?.startsWith('hub_windows_auth=')) return socket.destroy();
+      wss.handleUpgrade(req, socket, head, ws => {
+        ws.on('error', () => {});
+        ws.on('message', data => ws.send(d.id + ':' + req.url + ':' + data));
+      });
+    });
+    endpoints.set(d.alias, { hub, port: await listen(hub), d });
+  }
+  const handler = devices.install(app, server, disabled ? null : devices.validate(config), args => {
+    if (offline) throw new Error('sensitive-test-message');
+    const { d, port } = endpoints.get(args.at(-2));
+    assert.equal(args.at(-1), d.command);
+    const child = spawn(process.execPath, [path.join(__dirname, '../server/services/hub-local.js'),
+      String(port), auth, ...(d.base ? [d.base] : [])], { windowsHide: true });
+    processes.push({ args, child });
+    return child;
+  });
+  app.get('/terminal/example', (req, res) => res.json({ forwarded: !!req.headers['x-hub-device-proxy'] }));
+  app.get('/devices/:id/', (_req, res) => res.end('shared frontend'));
+  const port = await listen(server);
   t.after(() => {
     handler.close();
-    server.closeAllConnections();
-    server.close();
+    for (const { child } of processes) if (child.exitCode == null && !child.killed) child.kill();
+    for (const ws of wss.clients) ws.terminate();
+    wss.close();
+    for (const s of [server, ...[...endpoints.values()].map(x => x.hub)]) {
+      s.closeAllConnections();
+      s.close();
+    }
+    fs.unlinkSync(auth);
+    fs.rmdirSync(dir);
   });
-  function get(path, custom = {}) {
+  function request(url, custom = {}, body) {
+    const h = headers(custom);
+    if (body) h['content-length'] = body.length;
     return new Promise((resolve, reject) => {
-      const h = { ...headers, ...custom };
-      for (const [k, v] of Object.entries(h)) if (v === null) delete h[k];
-      const req = http.get({ host: '127.0.0.1', port, path, headers: h, agent: false }, res => {
-        let data = '';
-        res.setEncoding('utf8').on('data', chunk => data += chunk);
-        res.on('end', () => resolve({ status: res.statusCode, data }));
+      const req = http.request({ host: '127.0.0.1', port, path: url, method: body ? 'POST' : 'GET',
+        headers: h, agent: false }, res => {
+        const data = [];
+        res.on('data', part => data.push(part));
+        res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, data: Buffer.concat(data) }));
       });
       req.on('error', reject);
+      req.end(body);
     });
   }
-  async function connect(id, custom = {}) {
-    const h = { ...headers, ...custom };
-    for (const [k, v] of Object.entries(h)) if (v === null) delete h[k];
-    const ws = new WebSocket('ws://127.0.0.1:' + port + '/hub/ws/devices/' + id, { headers: h });
-    const feed = [], reader = [];
-    ws.on('message', msg => {
-      const entry = JSON.parse(msg);
-      if (reader.length) reader.shift()(entry);
-      else feed.push(entry);
-    });
-    ws.next = () => feed.length ? feed.shift() : new Promise(resolve => reader.push(resolve));
-    ws.post = value => ws.send(JSON.stringify(value));
+  async function connect(url, custom = {}) {
+    const ws = new WebSocket('ws://127.0.0.1:' + port + url, { headers: headers(custom), handshakeTimeout: 6000 });
     t.after(() => ws.terminate());
     await once(ws, 'open');
     return ws;
   }
-  return { get, connect, processes };
+  return { request, connect, calls, processes, endpoints };
 }
 
-test('only server-defined SSH aliases and one local target are allowed', () => {
+test('aliases and fixed local adapter commands must come from valid server configuration', () => {
+  const target = fields => devices.validate({ ...config, devices: [config.devices[0], { ...config.devices[1], ...fields }] });
   for (const alias of ['-help', 'host:1234', 'user@test', 'x y', 'test/other', 'x\n', '', null]) {
-    assert.throws(() => devices.validate({ ...config, devices: [config.devices[0], { ...config.devices[1], alias }] }));
+    assert.throws(() => target({ alias }));
+  }
+  for (const command of [undefined, '', 'node adapter.js; exit', 'node a.js|other', 'node\nother']) {
+    assert.throws(() => target({ command }));
+  }
+  for (const base of ['//test.invalid', 'https://test.invalid', '/test/../example', '/?device=work']) {
+    assert.throws(() => target({ base }));
   }
   for (const params of [
     { devices: [] }, { devices: config.devices.slice(1) },
@@ -100,111 +155,124 @@ test('only server-defined SSH aliases and one local target are allowed', () => {
   assert.throws(() => devices(null, null, '0.0.0.0', '/no-configuration'));
 });
 
-test('no enrollment, no device API or terminal, existing routes stay untouched', async t => {
-  const { get, connect, processes } = await setup(t, { disabled: true });
-  assert.equal((await get('/api/devices')).status, 404);
-  await assert.rejects(connect('work'), /403/);
-  assert.equal((await get('/terminal/example')).status, 200);
+test('no enrollment, no device API, existing routes stay untouched', async t => {
+  const { request, processes } = await setup(t, { disabled: true });
+  assert.equal((await request('/api/devices')).status, 404);
+  const local = await request('/terminal/example');
+  assert.equal(local.status, 200);
+  assert.equal(JSON.parse(local.data).forwarded, false);
   assert.equal(processes.length, 0);
 });
 
-test('device discovery accepts authenticated same-origin fetch without Origin, WS requires Origin', async t => {
-  const { get, connect, processes } = await setup(t);
-  const reply = await get('/hub/api/devices', { origin: null });
+test('the login gate protects discovery, device API, terminal, and WebSocket before any connection', async t => {
+  const { request, connect, processes } = await setup(t);
+  const reply = await request('/api/devices', { origin: null });
   assert.equal(reply.status, 200);
   assert.deepEqual(JSON.parse(reply.data).devices, config.devices.map(d => ({
     id: d.id, label: d.label, local: !!d.local, available: d.id !== 'empty',
   })));
-  assert.equal(JSON.parse((await get('/terminal/example')).data).forwarded, false);
+  assert.equal((await request('/devices/work/')).data.toString(), 'shared frontend');
   for (const bad of [
     { host: 'other.invalid' }, { origin: 'https://lab.invalid' },
     { origin: 'null' }, { 'x-hub-device-proxy': null },
     { 'x-hub-device-proxy': 'a'.repeat(64) }, { 'x-forwarded-proto': 'http' },
     { 'sec-fetch-site': 'cross-site' },
   ]) {
-    assert.equal((await get('/api/devices', bad)).status, 403);
-    await assert.rejects(connect('work', bad), /403/);
+    for (const url of ['/api/devices', '/devices/work/api/sessions', '/devices/work/terminal/chat/']) {
+      assert.equal((await request(url, bad)).status, 403);
+    }
+    await assert.rejects(connect('/devices/work/ws', bad), /403/);
   }
-  await assert.rejects(connect('work', { origin: null }), /403/);
-  for (const id of ['home', 'empty', 'other', 'work?alias=studio', 'work/foo', 'work%2Fstudio']) {
-    await assert.rejects(connect(id), /403/);
+  await assert.rejects(connect('/devices/work/ws', { origin: null }), /403/);
+  for (const url of ['/devices/home/api/sessions', '/devices/unknown/api/sessions', '/devices/work/api/devices',
+    '/devices/work%2Fstudio/api/sessions', '/devices/work/other']) {
+    assert.equal((await request(url)).status, 404, url);
   }
+  assert.equal((await request('/devices/empty/api/sessions')).status, 503);
+  await assert.rejects(connect('/devices/empty/ws'), /503/);
+  await assert.rejects(connect('/devices/home/ws'), /404/);
+  await assert.rejects(connect('/ws/devices/work'), /404/);
   assert.equal(processes.length, 0);
 });
 
-test('switch, reconnect and concurrent observers retain the correct PTY without replaying input', { timeout: 5000 }, async t => {
-  const { connect, processes } = await setup(t);
-  const a = await connect('work'), b = await connect('studio');
-  const [left, right] = processes;
-  assert.deepEqual(processes.map(p => p.args.at(-1)), ['test-work', 'test-studio']);
-  for (const arg of ['StrictHostKeyChecking=yes', 'BatchMode=yes', 'ClearAllForwardings=yes',
-    'IdentityAgent=none', 'PreferredAuthentications=publickey', 'PermitLocalCommand=no', '-a', '-x', '-e', 'none']) {
-    assert.ok(left.args.includes(arg));
-  }
-  const resized = once(left, 'size');
-  a.post({ type: 'resize', cols: 78, rows: 22 });
-  await resized;
-  assert.deepEqual(left.size, { cols: 78, rows: 22 });
-  left.emit('data', '工作台> ');
-  right.emit('data', '工坊> ');
-  for (const ws of [a, b]) assert.equal((await ws.next()).type, 'ready');
-  assert.equal((await a.next()).data, '工作台> ');
-  assert.equal((await b.next()).data, '工坊> ');
-  const write = once(left, 'input');
-  a.post({ type: 'input', data: '示例\r' });
-  await write;
-  a.close();
-  await once(a, 'close');
-  left.emit('data', '\r\n完成\r\n');
-  const reconnected = await connect('work'), other = await connect('work');
-  for (const ws of [reconnected, other]) {
-    assert.equal((await ws.next()).type, 'ready');
-    const snapshot = (await ws.next()).data;
-    assert.match(snapshot, /完成/);
-    assert.doesNotMatch(snapshot, /工坊|示例/);
+test('project, conversation, usage, history, file, and WS traffic use only the selected device', { timeout: 20000 }, async t => {
+  const { request, connect, processes } = await setup(t);
+  const paths = ['/api/sessions', '/api/sessions/projects', '/api/sessions/codex-usage',
+    '/api/sessions/codex-history?limit=4&offset=3', '/api/sessions/chat/history', '/api/sessions/chat/images/pic'];
+  await Promise.all(['work', 'studio'].flatMap(id => paths.map(async url => {
+    const result = await request('/devices/' + id + url);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.toString(), id + ':' + (id === 'studio' ? '/home-terminal' : '') + url);
+    assert.equal(result.headers['set-cookie'], undefined);
+  })));
+  const conditional = await request('/devices/work/api/sessions/chat/mobile',
+    { 'if-none-match': '"known"', 'x-ttyd-delta': 'fields-v1' });
+  assert.equal(conditional.status, 304);
+  assert.equal(conditional.headers['x-ttyd-state'], 'work');
+  const file = randomBytes(32769);
+  const result = await request('/devices/studio/api/sessions/chat/files', {
+    'content-type': 'application/octet-stream', 'x-ttyd-generation': 'first', 'x-ttyd-thread': '',
+  }, file);
+  assert.equal(result.status, 201);
+  assert.deepEqual(result.data, file);
+  await Promise.all(['work', 'studio'].map(async id => {
+    const message = JSON.stringify({ text: '继续 ' + id });
+    const reply = await request('/devices/' + id + '/api/sessions/chat/input',
+      { 'content-type': 'application/json' }, Buffer.from(message));
+    assert.equal(reply.data.toString(), id + ':' + message);
+  }));
+  for (const [id, url] of [['work', '/ws'], ['work', '/ws/terminal/chat'], ['studio', '/terminal/chat/ws']]) {
+    const ws = await connect('/devices/' + id + url);
+    const incoming = once(ws, 'message');
+    ws.send('synthetic');
+    assert.equal((await incoming)[0].toString(), id + ':' + (id === 'studio' ? '/home-terminal' : '') + url + ':synthetic');
+    const closed = once(ws, 'close');
+    ws.close();
+    await closed;
   }
   assert.equal(processes.length, 2);
-  assert.deepEqual(left.inputs, ['示例\r']);
-  assert.deepEqual(right.inputs, []);
-  left.emit('data', '结束');
-  left.complete(0);
-  for (const ws of [reconnected, other]) {
-    assert.equal((await ws.next()).data, '结束');
-    assert.equal((await ws.next()).type, 'exit');
+  for (const { args } of processes) {
+    for (const option of ['StrictHostKeyChecking=yes', 'BatchMode=yes', 'ClearAllForwardings=yes', 'IdentityAgent=none',
+      'PreferredAuthentications=publickey', 'PermitLocalCommand=no', '-a', '-x', '-T']) assert.ok(args.includes(option), option);
   }
-  const fresh = await connect('work');
-  assert.equal(processes.length, 3);
-  processes[2].complete(255);
-  assert.equal((await fresh.next()).type, 'error');
-  assert.equal(right.killed, undefined);
 });
 
-test('connection failures do not reveal internal information or start a fallback shell', { timeout: 3000 }, async t => {
-  const { connect, processes } = await setup(t, { fail: true });
-  const ws = await connect('work');
-  const message = await ws.next();
-  assert.equal(message.type, 'error');
-  assert.doesNotMatch(message.message, /sensitive|test-work/);
+test('a previously running Windows terminal loads its assets and socket through the selected prefix', { timeout: 15000 }, async t => {
+  const { request } = await setup(t);
+  const result = await request('/devices/studio/terminal/chat/');
+  assert.equal(result.status, 200);
+  const html = result.data.toString();
+  for (const suffix of ['vendor/xterm.css', 'vendor/xterm.js', 'ws']) {
+    assert.ok(html.includes('/devices/studio/terminal/chat/' + suffix), suffix);
+  }
+  assert.doesNotMatch(html, /home-terminal/);
+});
+
+test('a lost request is not replayed when reconnecting the same device', { timeout: 15000 }, async t => {
+  const { request, calls, processes, endpoints } = await setup(t, { dropInput: true });
+  const input = '/devices/work/api/sessions/chat/input';
+  // Interrupt only after the device has accepted the request. We cannot tell
+  // whether its operation committed, so reconnection must not resubmit it.
+  const accepted = once(endpoints.get('test-work').hub, 'request');
+  const interrupted = request(input, { 'content-type': 'application/json' }, Buffer.from('{"text":"synthetic"}'))
+    .then(r => r.status, () => 0);
+  await accepted;
+  const child = processes[0].child, closed = once(child, 'close');
+  child.kill();
+  await closed;
+  assert.ok([0, 502, 503].includes(await interrupted));
+  assert.equal((await request('/devices/work/api/sessions')).status, 200);
+  assert.equal(processes.length, 2);
+  assert.deepEqual(calls, [
+    { id: 'work', method: 'POST', path: '/api/sessions/chat/input' },
+    { id: 'work', method: 'GET', path: '/api/sessions' },
+  ]);
+});
+
+test('an unavailable device reports failure without disclosing the private transport', { timeout: 6000 }, async t => {
+  const { request, processes } = await setup(t, { offline: true });
+  const reply = await request('/devices/work/api/sessions');
+  assert.equal(reply.status, 503);
+  assert.doesNotMatch(reply.data.toString(), /sensitive|test-work/);
   assert.equal(processes.length, 0);
-});
-
-test('reject input before attachment, malformed frames, and requests to retarget the PTY', { timeout: 5000 }, async t => {
-  const { connect, processes } = await setup(t);
-  const ws = await connect('work');
-  ws.post({ type: 'input', data: 'pending' });
-  assert.equal((await once(ws, 'close'))[0], 1008);
-  const [pty] = processes;
-  pty.emit('data', 'ok');
-  for (const bad of [
-    { type: 'input', data: 'test', alias: 'other' }, { type: 'input', data: 'x'.repeat(65537) },
-    { type: 'resize', cols: 800, rows: 20 }, { type: 'input', data: {} }, null,
-  ]) {
-    const client = await connect('work');
-    assert.equal((await client.next()).type, 'ready');
-    client.post(bad);
-    assert.equal((await once(client, 'close'))[0], 1008);
-  }
-  assert.equal(processes.length, 1);
-  assert.deepEqual(pty.inputs, []);
-  assert.equal(pty.size, undefined);
 });

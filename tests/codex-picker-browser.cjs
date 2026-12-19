@@ -37,7 +37,7 @@ async function main() {
   fs.mkdirSync(output, { recursive: true });
   const server = app.listen(0, '127.0.0.1'); setupWebSocket(server, new EventEmitter());
   await once(server, 'listening');
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   try {
     for (const target of ['linux', 'win32']) {
       platform = target; sessions = []; requests = [];
@@ -54,9 +54,9 @@ async function main() {
       await project.selectOption(projects()[1]);
       await page.waitForFunction(id => [...document.querySelector('select[aria-label="选择 Codex 历史会话"]').options].some(o => o.value === id), idB);
       assert.equal(await history.inputValue(), '', 'Changing project must clear the previous thread');
-      await page.getByLabel('历史会话（当前服务器 · 当前项目）').fill('no-match');
+      await page.getByLabel('历史会话（当前设备 · 当前项目）').fill('no-match');
       await page.waitForFunction(() => document.querySelector('select[aria-label="选择 Codex 历史会话"]').options.length === 1);
-      await page.getByLabel('历史会话（当前服务器 · 当前项目）').fill('B');
+      await page.getByLabel('历史会话（当前设备 · 当前项目）').fill('B');
       await page.waitForFunction(() => document.querySelector('select[aria-label="选择 Codex 历史会话"]').options.length === 2);
       await history.selectOption(idB);
       await page.getByText('B answer', { exact: true }).waitFor();

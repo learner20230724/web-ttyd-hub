@@ -1,11 +1,6 @@
 const fs = require('node:fs');
 const { timingSafeEqual } = require('node:crypto');
-const { WebSocketServer } = require('ws');
-const { Terminal } = require('@xterm/headless');
-const { SerializeAddon } = require('@xterm/addon-serialize');
-
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-const route = /^\/ws\/devices\/([a-zA-Z][a-zA-Z0-9_-]{0,63})$/;
 const validName = value => typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(value);
 const invalid = () => { throw new Error('Invalid private Hub devices configuration'); };
 
@@ -36,7 +31,11 @@ function validate({ origins, proxyToken, sshConfig, devices }) {
         !d.label.trim() || d.label.length > 64 || labels.has(d.label.trim()) ||
         (d.local !== undefined && typeof d.local !== 'boolean') ||
         (d.alias !== undefined && (d.local || !validName(d.alias)))) invalid();
-    targets.set(d.id, d.alias);
+    if (d.alias && (typeof d.command !== 'string' || d.command.length > 512 ||
+        !/^[\w.:/\\~ -]+$/.test(d.command) || !d.command.trim())) invalid();
+    if (!d.alias && d.command !== undefined) invalid();
+    if (d.base !== undefined && (typeof d.base !== 'string' || !/^(?:\/[A-Za-z0-9_-]+)*$/.test(d.base))) invalid();
+    targets.set(d.id, d);
     labels.add(d.label.trim());
   }
   return {
@@ -58,7 +57,7 @@ function authorized(req, config, upgrade) {
 }
 
 function sshOptions(config, alias) {
-  return ['-F', config.sshConfig, '-tt', '-q', '-a', '-x', '-e', 'none',
+  return ['-F', config.sshConfig, '-T', '-q', '-a', '-x', '-e', 'none',
     '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
     '-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey',
     '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
@@ -68,166 +67,143 @@ function sshOptions(config, alias) {
     '--', alias];
 }
 
+
 function spawnSsh(args) {
-  const env = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor' };
+  const env = { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' };
   for (const name of ['HOME', 'USER', 'LOGNAME']) if (process.env[name]) env[name] = process.env[name];
-  return require('node-pty').spawn('/usr/bin/ssh', args, {
-    name: env.TERM, cwd: '/', cols: 100, rows: 32, env,
-  });
+  return require('node:child_process').spawn('/usr/bin/ssh', args, { env, cwd: '/', stdio: 'pipe' });
 }
-
-function send(ws, value) {
-  if (ws.readyState !== 1) return;
-  if (ws.bufferedAmount > 8 * 1024 * 1024) { ws.close(1013, 'Slow connection'); return; }
-  ws.send(JSON.stringify(value));
+const http = require('node:http');
+const createLink = require('./hub-link');
+const pick = (headers, allowed) => Object.fromEntries(Object.entries(headers).filter(([name]) => allowed.has(name)));
+const incoming = new Set(['content-type','content-length','accept','if-none-match','if-modified-since','range',
+  'x-ttyd-delta','x-ttyd-thread','x-ttyd-generation','sec-websocket-key','sec-websocket-version',
+  'sec-websocket-protocol','sec-websocket-extensions']);
+const outgoing = new Set(['content-type','content-length','content-disposition','content-range','etag',
+  'cache-control','accept-ranges','last-modified','x-ttyd-state','x-content-type-options',
+  'sec-websocket-accept','sec-websocket-protocol','sec-websocket-extensions']);
+const targetRoute = /^\/devices\/([a-zA-Z][\w-]{0,63})(\/[^?]*)?(\?.*)?$/;
+function parse(req, config, websocket) {
+  const match = targetRoute.exec(req.url);
+  const target = match && config.targets.get(match[1]);
+  if (!target || target.local) return { status: 404 };
+  const [, id, path = '/', query = ''] = match;
+  if (!websocket && path === '/' && ['HEAD','GET'].includes(req.method)) return { frontend: true };
+  if (websocket ? !/^\/(?:ws(?:\/terminal\/[\w-]+)?|terminal\/[\w-]+\/ws)$/.test(path) :
+      !/^\/(?:api\/sessions(?:\/[a-zA-Z0-9_-][\w.-]*)*\/?|terminal\/[\w-]+(?:\/(?:token|vendor\/(?:xterm\.(?:js|css)|fit\.js))?)?)$/.test(path)) return { status: 404 };
+  if (!target.alias) return { status: 503 };
+  return { target, id, path, url: path + query };
 }
-
-function end(ws, error) {
-  send(ws, error ? { type: 'error', message: '设备连接失败或已断开，请检查网络和登录授权。' } : { type: 'exit' });
-  ws.close(error ? 1011 : 1000);
+function relay(req, route, stream, ws) {
+  const headers = pick(req.headers, incoming);
+  if (ws) Object.assign(headers, { connection:'Upgrade', upgrade:'websocket' });
+  return http.request({ method:req.method, host:'hub', path:route.url, headers,
+    createConnection: () => stream });
 }
-
-// One PTY per enrolled device. A browser detaches without sending commands or ending the remote task.
-// Replay a bounded screen snapshot, never a recording of user input or past terminal control queries.
-class DeviceSession {
-  constructor(pty, remove) {
-    this.pty = pty;
-    this.remove = remove;
-    this.clients = new Set();
-    this.screen = new Terminal({ cols: 100, rows: 32, scrollback: 2000, allowProposedApi: true });
-    this.serializer = new SerializeAddon();
-    this.screen.loadAddon(this.serializer);
-    this.pending = 0;
-    this.ready = false;
-    this.closed = false;
-    this.timer = setTimeout(() => this.stop(), 25000);
-    this.timer.unref();
-    pty.on('error', () => this.stop());
-    pty.onData(data => this.output(data));
-    pty.onExit(({ exitCode, signal }) => {
-      if (this.closed) return;
-      this.ended = true;
-      this.remove();
-      // Drain output that arrived immediately before the exit event.
-      this.screen.write('', () => this.finish(!this.ready || exitCode !== 0 || !!signal));
-    });
-  }
-
-  output(data) {
-    if (this.closed || !data) return;
-    if (!this.ready) {
-      clearTimeout(this.timer);
-      this.ready = true;
-      for (const ws of this.clients) { ws.attached = true; send(ws, { type: 'ready' }); }
-    }
-    this.pending += data.length;
-    if (this.pending >= 256 * 1024 && !this.paused) { this.paused = true; this.pty.pause(); }
-    this.screen.write(data, () => {
-      if (this.closed) return;
-      for (const ws of this.clients) if (ws.attached) send(ws, { type: 'output', data });
-      this.pending -= data.length;
-      if (!this.ended && this.paused && this.pending < 128 * 1024) { this.paused = false; this.pty.resume(); }
-    });
-  }
-
-  attach(ws) {
-    this.clients.add(ws);
-    ws.on('close', () => this.clients.delete(ws));
-    ws.on('message', (data, binary) => this.message(ws, data, binary));
-    if (this.ready) this.screen.write('', () => {
-      if (this.closed || ws.readyState !== 1) return;
-      ws.attached = true;
-      send(ws, { type: 'ready' });
-      send(ws, { type: 'output', data: this.serializer.serialize() });
-    });
-  }
-
-  message(ws, raw, binary) {
-    if (this.closed || this.ended || ws.readyState !== 1) return;
-    let value;
-    if (!binary) { try { value = JSON.parse(raw); } catch { /* reject below */ } }
-    if (value?.type === 'resize' && Object.keys(value).length === 3 &&
-        Number.isInteger(value.cols) && value.cols >= 2 && value.cols <= 400 &&
-        Number.isInteger(value.rows) && value.rows >= 1 && value.rows <= 150) {
-      // The remote OS can close the descriptor just before node-pty announces exit.
-      try { this.pty.resize(value.cols, value.rows); }
-      catch { this.stop(); return; }
-      this.screen.resize(value.cols, value.rows);
-    } else if (ws.attached && value?.type === 'input' && Object.keys(value).length === 2 &&
-               typeof value.data === 'string' && Buffer.byteLength(value.data) <= 65536) {
-      try { this.pty.write(value.data); }
-      catch { this.stop(); }
-    } else ws.close(1008, 'Invalid terminal message');
-  }
-
-  finish(failed) {
-    if (this.closed) return;
-    this.closed = true;
-    clearTimeout(this.timer);
-    if (!this.ended) this.remove();
-    for (const ws of this.clients) end(ws, failed);
-    this.clients.clear();
-    this.screen.dispose();
-  }
-
-  stop() {
-    if (this.closed) return;
-    this.finish(true);
-    this.pty.kill();
-  }
-}
-
 function install(app, server, config, spawn = spawnSsh) {
-  const sessions = new Map();
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
-  const heartbeat = config && setInterval(() => {
-    for (const ws of wss.clients) {
-      if (!ws.alive) ws.terminate();
-      else { ws.alive = false; ws.ping(); }
+  const links = new Map();
+  function open({ id, target }) {
+    if (!links.has(id)) {
+      const args = [...sshOptions(config, target.alias), target.command];
+      links.set(id, createLink({ spawn: () => spawn(args) }));
     }
-  }, 25000);
-  heartbeat?.unref();
-
-  app.use((req, res, next) => {
+    return links.get(id).open();
+  }
+  app.use(async (req, res, next) => {
     const ok = authorized(req, config, false);
-    if (req.path !== '/api/devices') return next();
+    if (req.path !== '/api/devices' && !/^\/devices(?:\/|$)/.test(req.path)) return next();
     if (!config) return res.sendStatus(404);
-    if (!ok || req.method !== 'GET' || req.url !== '/api/devices') return res.sendStatus(403);
-    res.set('Cache-Control', 'private, no-store').json({ devices: config.list });
+    if (!ok) return res.sendStatus(403);
+    res.set('Cache-Control','private, no-store');
+    if (req.path === '/api/devices') {
+      if (req.method !== 'GET' || req.url !== '/api/devices') return res.sendStatus(403);
+      return res.json({ devices:config.list });
+    }
+    const route = parse(req, config, false);
+    if (route.status) return res.sendStatus(route.status);
+    if (route.frontend) return next();
+    const fail = () => {
+      if (res.destroyed || res.writableEnded) return;
+      if (res.headersSent) return res.destroy();
+      res.status(503).json({ error:'设备连接中断，请检查设备状态。' });
+    };
+    let stream;
+    try {
+      stream = await open(route);
+      if (res.destroyed) return stream.destroy();
+      const remote = relay(req, route, stream, false);
+      res.once('close', () => remote.destroy());
+      req.on('error', () => remote.destroy());
+      remote.on('error', fail);
+      remote.on('response', reply => {
+        reply.on('error', fail);
+        const headers = pick(reply.headers, outgoing);
+        // Existing Windows workers embed their original local mount in the iframe.
+        // Rewrite only this generated terminal page, never file contents or API data.
+        if (req.method === 'GET' && /^\/terminal\/[\w-]+\/?$/.test(route.path) &&
+            /^text\/html/i.test(headers['content-type'] || '') && route.target.base) {
+          const chunks = [];
+          let length = 0;
+          reply.on('data', chunk => {
+            length += chunk.length;
+            if (length > 4 * 1024 * 1024) return reply.destroy(new Error('Invalid terminal page'));
+            chunks.push(chunk);
+          });
+          reply.once('end', () => {
+            const payload = Buffer.from(Buffer.concat(chunks).toString('utf8')
+              .replaceAll(route.target.base + '/terminal/', '/devices/' + route.id + '/terminal/'));
+            delete headers.etag;
+            headers['content-length'] = payload.length;
+            res.writeHead(reply.statusCode, headers).end(payload);
+          });
+        } else {
+          res.writeHead(reply.statusCode, headers);
+          reply.pipe(res);
+        }
+      });
+      req.pipe(remote);
+    } catch { stream?.destroy(); fail(); }
   });
-  server.on('upgrade', (req, socket, head) => {
+  server.on('upgrade', async (req, socket, head) => {
     if (socket.destroyed) return;
     const ok = authorized(req, config, true);
-    if (!req.url.startsWith('/ws/devices')) return;
-    const match = route.exec(req.url);
-    const alias = match && config?.targets.get(match[1]);
-    if (!ok || !alias) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-      return;
-    }
-    const id = match[1];
-    wss.handleUpgrade(req, socket, head, ws => {
-      ws.alive = true;
-      ws.on('pong', () => { ws.alive = true; });
-      ws.on('error', () => ws.terminate());
-      if (!sessions.has(id)) {
-        let pty;
-        try { pty = spawn(sshOptions(config, alias)); }
-        catch { end(ws, true); return; }
-        sessions.set(id, new DeviceSession(pty, () => sessions.delete(id)));
-      }
-      sessions.get(id).attach(ws);
-    });
+    if (!/^\/(?:devices(?:\/|$)|ws\/devices(?:\/|$))/.test(req.url)) return;
+    const reject = code => {
+      if (!socket.destroyed && !socket.writableEnded)
+        socket.end('HTTP/1.1 ' + code + ' Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    };
+    if (!ok || req.headers.upgrade?.toLowerCase() !== 'websocket') return reject(403);
+    const route = parse(req, config, true);
+    if (route.status) return reject(route.status);
+    socket.on('error', () => socket.destroy());
+    let stream;
+    try {
+      stream = await open(route);
+      if (socket.destroyed) return stream.destroy();
+      const remote = relay(req, route, stream, true);
+      const cancel = () => remote.destroy();
+      socket.once('close', cancel);
+      remote.once('error', () => reject(503));
+      remote.once('response', reply => { reply.resume(); reject(reply.statusCode); });
+      remote.once('upgrade', (reply, peer, data) => {
+        socket.off('close', cancel);
+        if (socket.destroyed) return peer.destroy();
+        const pairs = Object.entries(pick(reply.headers, outgoing)).map(([name, value]) => name + ': ' + value);
+        socket.write(['HTTP/1.1 101 Switching Protocols','Upgrade: websocket','Connection: Upgrade', ...pairs, '', ''].join('\r\n'));
+        socket.once('close', () => peer.destroy());
+        peer.once('close', () => socket.destroy());
+        peer.on('error', () => socket.destroy());
+        if (data.length) socket.write(data);
+        if (head.length) peer.write(head);
+        socket.pipe(peer).pipe(socket);
+      });
+      remote.end();
+    } catch { stream?.destroy(); reject(503); }
   });
-  const close = () => {
-    clearInterval(heartbeat);
-    for (const session of sessions.values()) session.stop();
-    wss.close();
-  };
+  function close() { for (const link of links.values()) link.close(); links.clear(); }
   server.once('close', close);
   return { close };
 }
-
 module.exports = (app, server, host, file) => install(app, server, file ? loadConfig(host, file) : null);
 module.exports.validate = validate;
 module.exports.install = install;

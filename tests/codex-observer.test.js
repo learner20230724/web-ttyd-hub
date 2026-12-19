@@ -169,6 +169,9 @@ test('idle loaded thread resolves its closed rollout without new input; unrelate
   const file = path.join(data, 'sessions', 'today', 'rollout-' + id + '.jsonl');
   const link = path.join(home, 'sessions', 'today', path.basename(file));
   await fs.mkdir(path.dirname(file), { recursive: true }); await fs.mkdir(cwd); await fs.mkdir(home);
+  // The fixture's title uses "project". Windows TEMP may be under a different
+  // configured Codex root, so pin this project's own boundary.
+  await fs.mkdir(path.join(cwd, '.git'));
   await fs.symlink(path.join(data, 'sessions'), path.join(home, 'sessions'), 'junction');
   await fs.writeFile(file, JSON.stringify({ type: 'session_meta', payload: { id, cwd, source: 'cli' } }) + '\n');
   const threads = [{ id, cwd, path: link, name: 'Idle saved reply', source: 'cli' }];

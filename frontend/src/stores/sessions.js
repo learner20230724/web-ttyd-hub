@@ -1,6 +1,6 @@
 import { createStateOrder } from '../utils/state-order.mjs'
 import { pageHidden, receiveVisibility } from '../utils/page-visibility.mjs'
-import { hubUrl } from '../utils/base.mjs'
+import { hubUrl, remotePage } from '../utils/base.mjs'
 import { pruneContent } from '../utils/session-content.mjs'
 import { defineStore } from 'pinia'
 import { ref, computed, onScopeDispose, watch } from 'vue'
@@ -210,7 +210,7 @@ export const useSessionStore = defineStore('sessions', () => {
     // round trip adds latency and can stall behind an unrelated list request.
     sessions.value = sessions.value.map(s => s === session ? { ...s, codexThreadId: threadId, lastKnownActivity: value.activity.available === false ? identityChanged ? null : s.lastKnownActivity || s.activity : value.activity, activity: value.activity, stateEpoch: value.stateEpoch || s.stateEpoch, activityRevision: value.activityRevision ?? s.activityRevision, verifiedAt: value.verifiedAt || Date.now() } : s)
     // One fresh event cannot validate every other session restored from disk.
-    if (!cachedSnapshot.value) connectionIssue.value = false
+    if (!remotePage && !cachedSnapshot.value) connectionIssue.value = false
     scheduleMetadata()
     return true
   }
@@ -218,7 +218,7 @@ export const useSessionStore = defineStore('sessions', () => {
   window.addEventListener('hub:state', receiveBodyState)
   onScopeDispose(() => window.removeEventListener('hub:state', receiveBodyState))
   function receiveList(data) {
-    if (data.build && data.build !== 'unknown' && typeof __HUB_BUILD__ !== 'undefined') updateAvailable.value = data.build !== __HUB_BUILD__
+    if (!remotePage && data.build && data.build !== 'unknown' && typeof __HUB_BUILD__ !== 'undefined') updateAvailable.value = data.build !== __HUB_BUILD__
     const nextEpoch = data.stateEpoch || data.sessions.find(s => s.stateEpoch)?.stateEpoch
     if (!order.confirm(nextEpoch)) { record('retired-snapshot'); return false }
     record('snapshot', { epoch: nextEpoch })
@@ -245,6 +245,7 @@ export const useSessionStore = defineStore('sessions', () => {
     } else if (current.value && !data.sessions.some(s => s.name === current.value && !s.archivedAt &&
       (!selected || (s.createdAt || null) === (selected.createdAt || null)))) select(null)
     loaded.value = true
+    if (remotePage && !receivedShells) fetchShells().catch(() => {})
     scheduleMetadata()
   }
   function receiveSnapshot(data) {
@@ -284,7 +285,7 @@ export const useSessionStore = defineStore('sessions', () => {
       // A failed HTTP read cannot invalidate states from an open notification
       // connection. Mark disconnected only when both transports are unavailable.
       record('list-failed')
-      if (activitySequence === activityAtStart && (ws?.readyState !== 1 || Date.now() - lastNotification > 20000)) connectionIssue.value = true
+      if (remotePage || (activitySequence === activityAtStart && (ws?.readyState !== 1 || Date.now() - lastNotification > 20000))) connectionIssue.value = true
       throw error
     } finally {
       clearTimeout(timeout)
@@ -295,11 +296,18 @@ export const useSessionStore = defineStore('sessions', () => {
     }
   }
 
+  let loadingShells = false, receivedShells = false
   async function fetchShells() {
+    if (loadingShells) return
+    loadingShells = true
+    try { await loadShells() } finally { loadingShells = false }
+  }
+  async function loadShells() {
     const res = await fetch(hubUrl('/api/sessions/shells'))
     if (!res.ok) throw new Error('无法读取终端类型')
     const data = await res.json()
     if (!Array.isArray(data.shells)) throw new Error('终端类型格式无效')
+    receivedShells = true
     shells.value = data.shells
     platform.value = data.platform || ''
     scheduleMetadata()
@@ -435,12 +443,14 @@ export const useSessionStore = defineStore('sessions', () => {
     }, reconnectDelay)
   }
 
+  const offline = () => { connectionIssue.value = true }
   function init() {
     if (refreshTimer) return
     fetchSessions().catch(() => {})
     fetchShells().catch(() => {})
     connectWs()
     refreshTimer = setInterval(refreshVisible, 5000)
+    if (remotePage) window.addEventListener('offline', offline)
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('online', resume)
     window.addEventListener('focus', resume)
@@ -481,6 +491,7 @@ export const useSessionStore = defineStore('sessions', () => {
     clearInterval(refreshTimer); clearTimeout(reconnectTimer)
     listRequest?.abort(); listRequest = null
     if (ws) { ws.onclose = null; ws.close() }
+    if (remotePage) window.removeEventListener('offline', offline)
     document.removeEventListener('visibilitychange', resume)
     window.removeEventListener('online', resume)
     window.removeEventListener('focus', resume); window.removeEventListener('hub:visibility', resume)

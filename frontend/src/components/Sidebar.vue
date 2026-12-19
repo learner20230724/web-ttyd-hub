@@ -238,14 +238,14 @@ onBeforeUnmount(() => finishDrag());
 /* Mobile Responsive */
 @media (max-width: 768px) {
   .sidebar {
-    position: fixed;
+    position: absolute;
     top: 0;
     left: 0;
     bottom: 0;
     width: var(--sidebar-width);
     transform: translateX(0);
     box-shadow: var(--shadow-md);
-    z-index: 50; /* Above toolbar (30) */
+    z-index: 20; /* Above the workspace overlay, below device tabs. */
   }
 
   .sidebar.collapsed {

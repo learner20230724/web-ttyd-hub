@@ -1,6 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from "vue";
 import { hubUrl } from '../utils/base.mjs';
+import { scopedStorageKey } from '../utils/session-metadata.mjs';
+const lastProjectKey = scopedStorageKey('home-terminal.last-project');
 import { useSessionStore } from "../stores/sessions";
 
 import TranscriptReader from './TranscriptReader.vue';
@@ -18,6 +20,7 @@ const form = ref({
 
 const loading = ref(false);
 const error = ref("");
+const unrestricted = ref(false);
 const projects = ref([]), projectsLoading = ref(false), projectsError = ref('');
 const needsProject = computed(() => form.value.command === 'codex');
 const historyRows = ref([]), historyLoading = ref(false), historyError = ref('');
@@ -84,10 +87,11 @@ async function refreshProjects() {
     if (!response.ok) throw new Error('项目列表读取失败');
     const data = await response.json();
     if (closed || controller !== projectsController) return;
+    unrestricted.value = data.unrestricted === true;
     projects.value = data.projects || [];
     if (data.error) projectsError.value = data.error;
     if (!projects.value.some(p => p.path === form.value.cwd)) {
-      let previous; try { previous = localStorage.getItem('home-terminal.last-project'); } catch {}
+      let previous; try { previous = localStorage.getItem(lastProjectKey); } catch {}
       form.value.cwd = projects.value.find(p => p.path === previous)?.path || projects.value.find(p => p.active)?.path || projects.value[0]?.path || '';
     }
     else await loadHistory();
@@ -111,7 +115,7 @@ async function handleSubmit() {
   try {
     await store.create({ ...form.value, cwd: needsProject.value ? form.value.cwd : undefined,
       resumeThreadId: needsProject.value ? form.value.resumeThreadId || undefined : undefined });
-    if (needsProject.value) { try { localStorage.setItem('home-terminal.last-project', form.value.cwd); } catch {} }
+    if (needsProject.value) { try { localStorage.setItem(lastProjectKey, form.value.cwd); } catch {} }
     emit("close");
   } catch (e) {
     error.value = e.message;
@@ -156,7 +160,7 @@ async function handleSubmit() {
               {{ s.name }}
             </option>
           </select>
-          <span v-if="form.command === 'codex'" class="label-text">自动运行 codex --yolo（关闭沙箱和审批）；仅限可信用户使用</span>
+          <span v-if="form.command === 'codex'" class="label-text">{{ unrestricted ? '此设备的 Codex 已关闭沙箱和操作审批，仅限可信用户使用' : '沿用这台设备的 Codex 启动设置' }}</span>
         </label>
         <label v-if="needsProject" class="form-group">
           <span class="label-text">项目目录 / 在哪个项目中打开 Codex</span>
@@ -170,7 +174,7 @@ async function handleSubmit() {
           <button type="button" class="btn" :disabled="projectsLoading" @click="refreshProjects">刷新项目列表</button>
         </label>
         <section v-if="needsProject && form.cwd" class="form-group" aria-label="Codex 历史会话">
-          <label class="label-text" for="history-search">历史会话（当前服务器 · 当前项目）</label>
+          <label class="label-text" for="history-search">历史会话（当前设备 · 当前项目）</label>
           <input id="history-search" v-model="query" type="search" placeholder="搜索标题或会话 ID" />
           <select v-model="form.resumeThreadId" :disabled="historyLoading" aria-label="选择 Codex 历史会话">
             <option value="">{{ historyOnly ? '选择要读的会话' : '＋ 新建空白会话' }}</option>

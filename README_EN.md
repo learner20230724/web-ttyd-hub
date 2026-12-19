@@ -1,14 +1,32 @@
 # Web TTYd Hub — Your terminal, ready to resume
 
-[中文](README.md) · [Clipboard](docs/clipboard.md) · [Deployment](docs/deployment.md) · [AI-readable index](llms.txt)
+[中文](README.md) · [Deployment](docs/deployment.md) · [Windows](docs/windows.md) · [Clipboard](docs/clipboard.md) · [AI-readable index](llms.txt)
 
 **Start on your computer. Pick up on your phone. Close the tab while your task keeps running.**
 
-A self-hosted **ttyd + tmux browser terminal session manager**, extending [sosopop/web-ttyd-hub](https://github.com/sosopop/web-ttyd-hub). Create named terminals, switch between installed shells, share sessions across browsers and reconnect to long-running command-line work.
+Web TTYd Hub is a self-hosted browser workspace for Codex and terminal sessions, extending [sosopop/web-ttyd-hub](https://github.com/sosopop/web-ttyd-hub). Linux and macOS use ttyd and tmux. Native Windows uses PowerShell with ConPTY.
 
-New Session defaults to **Codex**, launching `codex --yolo` in tmux; Bash and other installed shells remain selectable. Codex must be installed and configured on the server and available in the Hub service's PATH. Reconnecting or restarting the Hub attaches to the existing session without relaunching Codex. Exiting Codex returns to a regular shell.
+**New Session** defaults to Codex. You can also choose an installed shell. Each machine uses its own Codex installation, account and permission settings. Make the executable available to the Hub service through `PATH` or set `HUB_CODEX_EXE` to its full path.
 
 ![Web terminal session interface](assets/72643b69-16e1-44ab-841f-cc1dee1b1c0b.png)
+
+## Switch machines in one Hub
+
+When an administrator has connected multiple machines, select one in the device bar. The highlighted name and browser tab identify the active machine. Open an existing session or choose a project and start a new one. The first-use guide can be skipped at any step.
+
+Each selection opens the full Hub on that machine. Projects, [Codex history](docs/codex-history.md), account usage and remaining quota, conversations, attachments and live terminals all use the selected machine's services. Available features depend on its local software and account. Files you attach go to that machine. Switching keeps running tasks on their original hosts and separates browser drafts and session selections by device.
+
+If a machine is unavailable, check its connection and retry, or select another machine. The Hub never redirects input to a different machine. After a disconnect, check the original session before repeating a command.
+
+### Set up device access
+
+1. Run a Hub on each target, bound to `127.0.0.1` with a separate private `HUB_AUTH_FILE`. Keep its credentials on that machine. See [native Windows setup](docs/windows.md) for PowerShell workers and existing URL prefixes.
+2. On the Linux gateway, bind the Hub to loopback and point `HUB_DEVICES_FILE` to a private configuration file. Register exactly one local entry. Give each connected target a fixed SSH alias and a fixed command that launches `server/services/hub-local.js` on that target. Configure the matching local port, authentication file and optional base path. Verify SSH host keys before connecting.
+3. Put the gateway behind an authenticated HTTPS reverse proxy. For `/api/devices` and `/devices/*`, including WebSocket upgrades, discard any client-supplied `X-Hub-Device-Proxy` header and inject the configured secret only after successful authentication. Preserve the original host and origin, and set `X-Forwarded-Proto` to `https`. See the [deployment guide](docs/deployment.md) for configuration and checks.
+
+The gateway reuses one SSH connection per active target. Only the approved Hub routes use this connection. Browser requests cannot supply an SSH destination or launch command. Anyone who can access these sessions can run commands with the target account's permissions. Restrict access accordingly.
+
+**Codex permissions.** Leave `HUB_CODEX_YOLO` unset on new machines. The optional legacy setting `HUB_CODEX_YOLO=1` adds `--yolo` to new and resumed Codex launches on that machine, bypassing approval prompts and sandbox protections. It is unsafe for general use.
 
 ## What it solves
 
@@ -21,16 +39,14 @@ New Session defaults to **Codex**, launching `codex --yolo` in tmux; Bash and ot
 | Distracting terminal prompts | Disabled leave confirmation and resize overlay |
 | Repeated deployment setup | Loopback ttyd listeners, systemd and authenticated Caddy examples |
 
-The upstream Hub already provides the Vue UI, session lifecycle, shell selection and proxy. This fork adds loopback binding, scrollback/prompt tuning, optional tmux settings and deployment/clipboard documentation. It uses official ttyd without patching its engine.
+The upstream Hub provides the Vue interface, session lifecycle, shell selection and proxy. This fork adds device switching, Codex views, native Windows workers and scrollback controls. It uses official ttyd without patching its engine.
 
 ## Quick start
 
-Requires Node.js 22.12+, npm, ttyd supporting `-W`, and tmux on Linux/macOS. Native Windows is unverified; use WSL.
+Linux and macOS require Node.js 22.12+, npm, ttyd supporting `-W`, and tmux. For native Windows, follow the [Windows guide](docs/windows.md). For Linux or macOS, open a terminal at the root of your checkout.
 
 ```bash
 sudo apt install ttyd tmux # macOS: brew install ttyd tmux
-git clone https://github.com/learner20230724/web-ttyd-hub.git
-cd web-ttyd-hub
 npm ci --include=dev
 npm ci --prefix frontend --include=dev
 cp .env.example .env
@@ -38,9 +54,9 @@ npm run build
 npm start
 ```
 
-Open `http://localhost:3000`. The example uses loopback; configure authenticated HTTPS for remote access. Development: `npm run dev` (frontend 5173, backend 3000).
+Open `http://localhost:3000`. The example binds to loopback. Configure authenticated HTTPS for remote access. For development, `npm run dev` starts the frontend on port 5173 and the backend on port 3000.
 
-Configuration: `HOST` defaults to `0.0.0.0` in code, overridden to `127.0.0.1` in the example. `PORT` defaults to 3000; `TTYD_PORT_RANGE_START` / `TTYD_PORT_RANGE_END` default to 7681 / 7780.
+Set `HOST=127.0.0.1` explicitly as in the example. Without it, the application defaults to `0.0.0.0`. `PORT` defaults to 3000. The default ttyd port range is 7681–7780, controlled by `TTYD_PORT_RANGE_START` and `TTYD_PORT_RANGE_END`.
 
 ## Native terminal scrolling
 
@@ -60,7 +76,7 @@ See [terminal stream architecture and tests](docs/terminal-stream.md). The origi
 
 ## Android client
 
-Download the APK from the [direct download](http://42.192.115.30:8182/downloads/ttyd-hub/ttyd-hub-latest.apk) or [Releases](https://github.com/learner20230724/web-ttyd-hub/releases), enter your server URL and sign in. The lightweight Android 8+ WebView client supports touch history navigation, text selection and paste, terminal keys, and IME-aware resizing while using the live server's UI. Android 1.5 lists saved servers in the connection menu: tap to switch without logging out, with credentials encrypted separately for each origin and authentication realm. Switching leaves remote tasks running. No server credentials are embedded. M153 physical-device compatibility has not yet been verified. See [Android build and installation notes](android/README.md).
+Use the [Android download and installation instructions](android/README.md#安装与使用), enter the gateway URL and sign in. Use the device bar to switch machines within that Hub. The app's connection menu also lets you switch between saved servers, with credentials encrypted separately for each origin and authentication realm. The Android 8+ WebView client supports touch history navigation, text selection and paste, terminal keys and keyboard-aware resizing.
 
 ## Session ordering and pins
 
@@ -70,7 +86,7 @@ Drag the **⠿** handle to reorder sessions with a mouse or touch. Toggle the pi
 
 Create sessions with Chinese text, spaces and symbols (1–80 Unicode characters after trimming; duplicate names and control characters are rejected). Empty creation names are generated automatically. Click **✎** in the sidebar to rename a running or stopped session; Enter saves and Escape cancels, with IME composition protected.
 
-Labels are separate from stable internal IDs, so renaming preserves the terminal connection and running tasks. Other browsers receive the updated label. `POST /api/sessions` accepts a display name in `name`; responses expose a stable `name` ID and a `displayName` label. Rename via `PATCH /api/sessions/:name` with `{"name":"新的中文名称"}`. Existing ASCII IDs stay compatible. Labels, like the session list, are in memory and do not automatically survive a Hub restart; use the internal ID to reattach surviving tmux sessions.
+Labels are separate from stable internal IDs, so renaming preserves the terminal connection and running tasks. Other browsers receive the updated label. `POST /api/sessions` accepts a display name in `name`. Responses expose a stable `name` ID and a `displayName` label. Rename via `PATCH /api/sessions/:name` with `{"name":"新的中文名称"}`. Each Hub persists its own labels and session metadata.
 
 Run `npm test` (requires ttyd and tmux) and `npm run build`.
 
@@ -82,7 +98,7 @@ Select text and use the browser Copy action. Common shortcuts are Ctrl+Shift+C /
 
 Browser disconnect persistence does not imply reboot recovery. Session metadata is persisted and Hub restarts reconnect to surviving tmux panes. Deletion archives a session for 30 minutes before termination; permanent deletion terminates immediately. Retained history is restored on desktop reconnect. Keep systemd KillMode=process to preserve tasks during Hub deployment.
 
-No built-in accounts, user isolation or fine-grained permissions: browsers share the service OS user's environment. Use an authenticated HTTPS proxy before public access.
+Hub sessions share the operating system account that runs the selected service. Authentication does not isolate users from one another. Keep the gateway behind an authenticated HTTPS proxy and protect the target services with separate local authentication.
 
 ## Discovery and attribution
 

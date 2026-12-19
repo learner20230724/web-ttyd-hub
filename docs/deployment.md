@@ -1,6 +1,6 @@
 # 部署 / Deployment
 
-按 README 安装依赖并构建。Hub 没有账号系统，终端以服务系统用户执行命令，生产环境使用专用普通用户和认证 HTTPS 代理。
+按 [README](../README.md) 安装依赖并构建。终端以所在设备的服务账号执行命令。生产环境使用专用普通用户和带登录保护的 HTTPS 反向代理。多机部署请先看[在同一个 Hub 切换设备](#在同一个-hub-切换设备)。
 
 ## systemd（Linux，可选）
 
@@ -43,7 +43,7 @@ caddy hash-password
 
 ## 验证
 
-本机 `curl http://127.0.0.1:3000/api/sessions` 应返回会话列表。公网未认证请求应返回 401；认证后检查创建、输入和重连。两个浏览器连接同一会话验证共享。按剪贴板指南在目标浏览器验证选择和粘贴。
+本机运行 `curl -i http://127.0.0.1:3000/api/sessions`。已启用 `HUB_AUTH_FILE` 的服务应拒绝未认证请求并返回 401。仅回环监听、由上游统一认证的单机服务可直接返回会话列表。公网必须先登录才能看到会话。登录后检查创建、输入、重连、两浏览器共享和剪贴板操作。
 
 These are templates. Verify DNS, TLS, authentication and clipboard behavior in your own environment.
 
@@ -167,7 +167,7 @@ Linux 新启动的 Codex 使用进程级 `tui.terminal_title=["thread-id"]`，�
 
 `deploy/browser-auth.caddy` 和 `deploy/browser-auth.service` 提供 HTTPS 登录页和服务端会话验证。网关监听本机，Caddy 在转发页面、接口、下载和 WebSocket 前验证会话。登录成功即保持 30 天，后续每次通过有效会话校验时在后台自动续期。退出后服务器立即撤销凭证。浏览器 Cookie 仅面向对应入口。会话数据库使用持久磁盘，重启服务后继续读取。
 
-- 安装 Python 的 `bcrypt` 与 `cryptography` 包，使用专用服务账号。每个入口在私有 `/etc/browser-auth/profiles.json` 指定账号、密码散列、来源和受保护路径。家庭终端如有独立上游认证，使用独立系统凭据加密转发所需的授权材料。配置文件和加密密钥均留在本机。
+- 安装 Python 的 `bcrypt` 与 `cryptography` 包，使用专用服务账号。每个入口在私有 `/etc/browser-auth/profiles.json` 指定账号、密码散列、来源和受保护路径。需要切换设备时，按下方多机配置为每台目标机保留独立认证。配置文件和加密密钥均留在本机。
 - Caddy 在站点内导入 `browser_login`，在受保护路径的 `route` 内先导入 `browser_authorize`，再代理请求。TTYd Hub 使用 `/_access`。
 - 现有 Android 应用保存的旧端口仍提供原认证。可在应用内另加 HTTPS 地址使用 30 天登录。旧网页书签的普通浏览器访问会转到 HTTPS，旧浏览器本地缓存可用原地址加 `?legacy=1` 查看。安装包下载仍走原下载路径。
 - 运行 `PYTHONDONTWRITEBYTECODE=1 python3 tests/browser-auth.test.py` 验证代理鉴权、受保护路径、持久会话、30 天边界、退出及终端断线重连。
@@ -182,12 +182,72 @@ Linux 新启动的 Codex 使用进程级 `tui.terminal_title=["thread-id"]`，�
 
 ## 在同一个 Hub 切换设备
 
-单人使用的 Linux Hub 可以在原有登录保护下增加设备导航。选择本机回到原有会话。选择远端会进入该设备的交互式终端。切换、关闭页面和断开浏览器连接会保留远端终端，输入 `exit` 退出当前 shell。Hub 服务重启会结束远端连接，长任务可在目标机的 tmux 中运行。
+一个 Linux 入口提供登录、设备栏和网页资源。每台目标设备分别运行 Hub，负责自己的项目、Codex 历史、账号额度、聊天、附件和终端。浏览器只访问入口的 HTTPS 站点。能登录该入口的人都能操作已授权的设备，请将入口限于可信使用者。
 
-Hub 只监听回环地址。把 `HUB_DEVICES_FILE` 指向服务账号独有的配置文件，文件与 `sshConfig` 指定的 OpenSSH 配置都使用绝对路径，权限设为 0600。未启用设备配置时保留原有单机界面。
+### 1. 准备每台目标设备
 
-- `origins` 列出允许的 HTTPS 来源，不带末尾斜杠。反向代理在验证登录后为 `/api/devices` 和 `/ws/devices/*` 覆盖写入 `X-Hub-Device-Proxy`，值与 `proxyToken` 相同。使用至少 32 字节的随机数转为十六进制，放在代理和服务各自的私有配置中。保留相互匹配的 Host、Origin 和 X-Forwarded-Proto。所有可登录到这个入口的用户共享同一组授权与终端。
-- `devices` 是按显示顺序排列的数组。每项有唯一的 `id` 和 `label`。恰好一项带 `"local": true`。远端用 `alias` 对应专用 OpenSSH 配置中的已授权目标，省略时显示未接入。
-- 在服务端核验每个目标的主机公钥和独立登录身份。只允许公钥登录，不转发代理。跳板机同样需要验证目标身份并限制允许转发的终点。设备清单、登录材料与服务配置都留在源码仓库之外。
+安装与入口兼容的 Hub。用实际工作账号启动服务，确保该账号能读取自己的项目、Codex 目录并运行所需程序。Linux 和 macOS 需要 ttyd 与 tmux，原生 Windows 见 [Windows 配置](windows.md#connect-a-windows-target)。
 
-部署前运行 `node --test tests/device-terminals.test.js`。构建后运行 `node tests/device-navigation-browser.cjs`，验证切换、断线和原有输入。部署后先验证退出登录状态无法读取名单和连接终端，再逐台核对主机名和重连后的工作目录。
+以下示例使用虚构的设备名和路径。每台设备独立设置端口及本机认证文件。
+
+```dotenv
+HOST=127.0.0.1
+PORT=3100
+HUB_AUTH_FILE=/etc/example-hub/local-auth.json
+HUB_ALLOWED_ORIGINS=http://127.0.0.1:3100
+```
+
+- 在本机按[认证文件说明](windows.md#requirements-and-configuration)准备 `salt`、`hash` 和 `cookieKey`，只允许服务账号及授权的本机连接程序读取。每台设备使用独立随机值。保留已有可信来源时，将上面的回环来源追加到逗号分隔的 `HUB_ALLOWED_ORIGINS`。
+- `server/services/hub-local.js` 通过标准输入输出与入口通讯，使用本机认证文件访问回环 Hub。无需增加对外端口。确认 `/api/sessions` 在没有认证时返回 401。目标机使用路径前缀时，检查对应前缀下的接口。
+- 新建和恢复会话默认使用目标机 Codex 自己的审批与沙箱配置。新增设备保持 `HUB_CODEX_YOLO` 未设置。仅在明确需要保留旧启动方式的设备上设置 `HUB_CODEX_YOLO=1`，这会为后续启动添加 `--yolo` 并关闭这两项保护。
+
+### 2. 在 Linux 入口登记设备
+
+设置 `HOST=127.0.0.1` 和 `HUB_DEVICES_FILE=/etc/example-hub/devices.json`。设备文件和 `sshConfig` 指向的 OpenSSH 配置都需使用绝对路径，属主是服务账号或 root，权限设为 `0600`。文件放在源码目录之外。未设置 `HUB_DEVICES_FILE` 时使用原单机界面。
+
+```json
+{
+  "origins": ["https://hub.example.invalid"],
+  "proxyToken": "<replace-with-random-token>",
+  "sshConfig": "/etc/example-hub/ssh_config",
+  "devices": [
+    { "id": "gateway", "label": "入口机", "local": true },
+    {
+      "id": "studio", "label": "工作站", "alias": "studio-hub",
+      "command": "/usr/bin/node /opt/example-hub/server/services/hub-local.js 3100 /etc/example-hub/local-auth.json"
+    },
+    {
+      "id": "desk", "label": "桌面机", "alias": "desk-hub",
+      "command": "C:\\HubLink\\run.cmd", "base": "/workspace"
+    },
+    { "id": "spare", "label": "备用机" }
+  ]
+}
+```
+
+1. 用实际的 HTTPS 来源替换示例域名，省略末尾斜杠和路径。将 `proxyToken` 占位符替换为本地生成的 32 个随机字节的十六进制编码。仅在入口服务和反向代理的私有配置中保存该值。
+2. `devices` 的顺序即导航顺序。各项的 `id` 和显示名均需唯一，恰好一个 `local` 为 `true`。`id` 和 `alias` 用英文字母开头，后续可含数字、下划线和短横线，最多 64 个字符。保持 `id` 稳定，浏览器按它区分设备。仅有名称和编号的设备显示「未接入」。
+3. 为每台已接入的远端同时填写 `alias` 与固定的 `command`。在专用 OpenSSH 配置里给对应别名设置目标、登录用户、专用身份和已核对的主机公钥记录。入口使用非交互式公钥认证，严格检查主机身份。浏览器不能指定地址或启动命令。
+4. 目标命令按顺序传入 `hub-local.js`、本机 Hub 端口、认证文件路径及可选的本机路径前缀。使用前缀时，目标机 `HUB_BASE_PATH`、命令末尾的前缀和清单的 `base` 三处一致，例如 `/workspace`。根路径省略 `base` 和最后一个参数。命令需用固定路径，含空格的路径可在目标机用本地脚本封装。脚本的标准输出只用于连接数据。
+
+### 3. 接入现有登录保护
+
+反向代理验证登录后，向同一回环 Hub 转发页面、接口和 WebSocket。以下路径相对于入口的挂载目录。
+
+| 路径 | 用途 |
+| --- | --- |
+| `GET /api/devices` | 读取显示名称、设备编号、本机标记与接入配置状态。实际连通性由打开设备时的请求确认 |
+| `/devices/<id>/` | 打开所选设备的完整 Hub 页面 |
+| `/devices/<id>/*` | 转发所选设备的会话接口、终端资源和 WebSocket |
+
+清除浏览器提供的 `X-Hub-Device-Proxy`。对通过认证的 `/api/devices` 与 `/devices/*` 请求，包括 WebSocket 升级，由代理覆盖写入该头，值与 `proxyToken` 相同。保留原始 `Host` 和 `Origin`，设置 `X-Forwarded-Proto: https`。WebSocket 必须携带相符的同源 `Origin`。升级旧版时一并更新路由，移除旧的 `/ws/devices/*` 专用转发。
+
+每台活跃目标复用一条 SSH 连接。断开时，进行中的请求结束，后续请求可以重建连接。切回原设备后先核对终端输出，再决定是否重发输入。各机认证材料留在各自设备上。
+
+### 4. 核对操作目标
+
+运行 `node --test tests/device-terminals.test.js tests/hub-link.test.js`。构建前端后运行 `node tests/device-navigation-browser.cjs`。部署后再走一遍以下路径。
+
+1. 未登录时检查设备清单、设备页、会话和 WebSocket 均受保护。登录后选择两台机器，各开一个同名的测试会话，分别运行 `hostname`。
+2. 来回切换，核对各机的项目目录、历史、额度和会话。将一份虚构的测试附件放进其中一台机器的会话，确认另一台的输入框和附件保持原状。
+3. 在隔离测试环境断开其中一台，核对另一台仍可工作。恢复连接后回到原会话，检查工作目录和已有输出，确认中断时的输入没有自动重发。

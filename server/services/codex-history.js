@@ -5,7 +5,17 @@ const { applyEvent } = require('./codex-activity');
 
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const homeDirectory = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-const pathKey = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+// The Windows desktop and CLI may use regular and extended paths for the same
+// directory. Keep the original path for launching; normalize only its identity.
+function pathKey(value) {
+  const absolute = path.resolve(value);
+  return process.platform === 'win32' ? path.toNamespacedPath(absolute).replace(/\\$/, '').toLowerCase() : absolute;
+}
+function isProjectPath(value) {
+  // A root-relative Windows path would silently acquire the Hub's current drive.
+  return typeof value === 'string' && !/[\x00-\x1f]/.test(value) && path.isAbsolute(value) &&
+    (process.platform !== 'win32' || path.parse(value).root.length > 1);
+}
 const cleanTitle = value => String(value || '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 180);
 function timestamp(value) {
   const n = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
@@ -99,8 +109,8 @@ class CodexHistory {
       const rows = await this.database() ?? await this.rollouts();
       const unique = new Map();
       for (const row of rows) {
-        if (!THREAD_ID.test(row.id) || typeof row.cwd !== 'string' || !path.isAbsolute(row.cwd) ||
-            /[\x00-\x1f]/.test(row.cwd) || row.archived || JSON.stringify(row.source || '').includes('subagent') ||
+        if (!THREAD_ID.test(row.id) || !isProjectPath(row.cwd) ||
+            row.archived || JSON.stringify(row.source || '').includes('subagent') ||
             typeof row.rollout_path !== 'string') continue;
         const index = names.get(row.id);
         const updatedAt = timestamp(row.updated_at) || timestamp(index?.updated_at) || timestamp(row.created_at);
@@ -128,7 +138,7 @@ class CodexHistory {
     let meta;
     try { meta = JSON.parse(text.split('\n')[0]); } catch {}
     if (meta?.type !== 'session_meta' || meta.payload?.id?.toLowerCase() !== row.id ||
-        typeof meta.payload.cwd !== 'string' || pathKey(meta.payload.cwd) !== pathKey(cwd)) throw new Error('会话元数据与所选项目不一致');
+        !isProjectPath(meta.payload.cwd) || pathKey(meta.payload.cwd) !== pathKey(cwd)) throw new Error('会话元数据与所选项目不一致');
     return { ...row, rolloutPath: file, fileIdentity: `${stat.dev}:${stat.ino}` };
   }
   async preview(cwd, id) {
@@ -149,4 +159,4 @@ function history() {
   if (!instance || instance.home !== home) instance = new CodexHistory(home);
   return instance;
 }
-module.exports = { CodexHistory, history, THREAD_ID, pathKey };
+module.exports = { CodexHistory, history, THREAD_ID, pathKey, isProjectPath };

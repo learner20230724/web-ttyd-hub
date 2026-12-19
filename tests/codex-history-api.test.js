@@ -71,13 +71,22 @@ test('Project/history API supports search, pagination, previews, resume validati
 
 test('Linux launch commands keep UUID arguments separate from executable and shell paths', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-linux-command-'));
-  const oldPath = process.env.PATH;
-  t.after(() => { process.env.PATH = oldPath; fs.rmSync(tmp, { recursive: true, force: true }); });
+  const oldPath = process.env.PATH, oldExe = process.env.HUB_CODEX_EXE, oldFlag = process.env.HUB_CODEX_YOLO;
+  t.after(() => {
+    process.env.PATH = oldPath;
+    if (oldExe == null) delete process.env.HUB_CODEX_EXE; else process.env.HUB_CODEX_EXE = oldExe;
+    if (oldFlag == null) delete process.env.HUB_CODEX_YOLO; else process.env.HUB_CODEX_YOLO = oldFlag;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   fs.writeFileSync(path.join(tmp, 'codex'), '', { mode: 0o755 });
   process.env.PATH = tmp;
+  process.env.HUB_CODEX_EXE = path.join(tmp, 'codex');
+  delete process.env.HUB_CODEX_YOLO;
   const manager = { shells: [{ id: 'bash', path: '/bin/bash' }] };
   const command = SessionManager.prototype.resolveCommand.call(manager, 'codex', id(1));
-  assert.deepEqual(command.slice(-3), ['resume', id(1), '--yolo']);
+  assert.deepEqual(command.slice(-2), ['resume', id(1)]);
+  process.env.HUB_CODEX_YOLO = '1';
+  assert.deepEqual(SessionManager.prototype.resolveCommand.call(manager, 'codex', id(1)).slice(-3), ['resume', id(1), '--yolo']);
   assert.equal(command[4], path.join(tmp, 'codex'));
   assert.doesNotMatch(command[2], new RegExp(id(1)));
   assert.throws(() => SessionManager.prototype.resolveCommand.call(manager, 'codex', 'bad;echo hi'));

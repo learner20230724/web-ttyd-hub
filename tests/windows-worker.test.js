@@ -29,11 +29,16 @@ function startupCommand(config) {
   return Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le');
 }
 
-test('Windows Codex sessions launch with --yolo', () => {
+test('Windows Codex only overrides the default permissions on opt-in', () => {
+  delete process.env.HUB_CODEX_YOLO;
+  assert.ok(startupCommand({ kind: 'codex' }).endsWith("& 'codex'"));
+  assert.doesNotMatch(startupCommand({ kind: 'codex', resumeThreadId: '01900000-0000-7000-8000-000000000001' }), /--yolo/);
+  process.env.HUB_CODEX_YOLO = '1';
   assert.ok(startupCommand({ kind: 'codex' }).endsWith("& 'codex' --yolo"));
 });
 
 test('Windows Codex executable paths stay quoted with --yolo', () => {
+  process.env.HUB_CODEX_YOLO = '1';
   const command = startupCommand({ kind: 'codex', codexExe: "C:\\中文 user's folder\\codex.exe" });
   assert.ok(command.endsWith("& 'C:\\中文 user''s folder\\codex.exe' --yolo"));
 });
@@ -44,6 +49,7 @@ test('Windows PowerShell sessions do not launch Codex or add --yolo', () => {
 });
 
 test('Windows Codex resumes the selected UUID with --yolo', () => {
+  process.env.HUB_CODEX_YOLO = '1';
   const id = '01900000-0000-7000-8000-000000000001';
   assert.ok(startupCommand({ kind: 'codex', resumeThreadId: id }).endsWith(`& 'codex' resume ${id} --yolo`));
 });

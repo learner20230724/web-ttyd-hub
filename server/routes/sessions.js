@@ -97,7 +97,11 @@ module.exports = function (sessionManager) {
 
   router.get('/projects', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    try { res.json(await getProjects()); }
+    try {
+      const result = await getProjects();
+      if (process.env.HUB_CODEX_YOLO === '1') result.unrestricted = true;
+      res.json(result);
+    }
     catch { res.status(500).json({ error: '无法读取项目列表，请稍后刷新' }); }
   });
 

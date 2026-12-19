@@ -48,7 +48,7 @@ class WindowsSessionManager extends Base {
     if (!['powershell', 'codex', null].includes(session.shell)) throw new Error('Windows supports PowerShell and Codex');
     const config = { name: session.name, token: this.workerToken(session.name),
       shell: this.shells[0].path, kind: session.shell,
-      codexExe: process.env.HUB_CODEX_EXE || 'codex',
+      codexExe: session.shell === 'codex' ? require('./codex-launch').codexExecutable() : null,
       resumeThreadId: session.codexThreadId || session.resumeThreadId || null,
       cwd: session.cwd || process.env.HUB_CWD || process.env.USERPROFILE,
       base: process.env.HUB_BASE_PATH || '', stateFile: this.workerFile(session.name) };

@@ -17,7 +17,7 @@ test('Real Windows ConPTY resumes in the selected directory and survives a Hub a
   fs.mkdirSync(project); fs.mkdirSync(path.join(home, 'sessions'), { recursive: true });
   fs.writeFileSync(path.join(home, 'sessions', `rollout-${id}.jsonl`), JSON.stringify({ type: 'session_meta', payload: { id, cwd: project, source: 'cli' } }) + '\n');
   fs.writeFileSync(fake, "$record=@{args=@($args);cwd=(Get-Location).Path}; $record | ConvertTo-Json -Compress | Set-Content -LiteralPath $env:HUB_CODEX_TEST_LOG -Encoding UTF8; Write-Output 'WINDOWS_RESUME_FIXTURE_READY'; while($true){Start-Sleep -Seconds 1}");
-  const changes = { CODEX_HOME: home, HUB_CODEX_EXE: fake, HUB_CODEX_TEST_LOG: log, HUB_CWD: project };
+  const changes = { CODEX_HOME: home, HUB_CODEX_YOLO: '1', HUB_CODEX_EXE: fake, HUB_CODEX_TEST_LOG: log, HUB_CWD: project };
   const previous = Object.fromEntries(Object.keys(changes).map(k => [k, process.env[k]]));
   Object.assign(process.env, changes);
   let manager, session;

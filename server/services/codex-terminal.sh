@@ -3,8 +3,13 @@
 # must survive Hub upgrades together, and leave no listener when the CLI exits.
 codex=$1
 shift
-if [ -z "$BASH_VERSION" ] || [ "$(uname -s)" != Linux ] || ! command -v ss >/dev/null ||
-   ! "$codex" --help 2>/dev/null | grep -q -- '--remote <'; then
+platform=$(uname -s)
+case "$platform" in
+  Darwin) [ -n "$TMUX_PANE" ] || exec "$codex" "$@" ;;
+  Linux) command -v ss >/dev/null || exec "$codex" "$@" ;;
+  *) exec "$codex" "$@" ;;
+esac
+if [ -z "$BASH_VERSION" ] || ! "$codex" --help 2>/dev/null | grep -q -- '--remote <'; then
   exec "$codex" "$@"
 fi
 
@@ -24,6 +29,10 @@ cleanup() {
   done
   if kill -0 "$server" 2>/dev/null; then kill -KILL "$server" 2>/dev/null; fi
   wait "$server" 2>/dev/null
+  if [ "$platform" = Darwin ]; then
+    tmux set-option -pu -t "$TMUX_PANE" @ttyd_codex_dir 2>/dev/null
+    if [ -f "$directory/pane" ]; then unlink "$directory/pane"; fi
+  fi
   if [ -S "$directory/app.sock" ] || [ -L "$directory/app.sock" ]; then unlink "$directory/app.sock"; fi
   rmdir "$directory"
 }
@@ -35,6 +44,11 @@ while [ ! -S "$directory/app.sock" ] && kill -0 "$server" 2>/dev/null && [ "$cou
   sleep 0.05
 done
 if [ -S "$directory/app.sock" ]; then
+  if [ "$platform" = Darwin ]; then
+    # Persist the private app-server association in this pane across Hub restarts.
+    printf '%s %s %s %s\n' "$TMUX_PANE" "$PPID" "$$" "$server" > "$directory/pane"
+    tmux set-option -p -t "$TMUX_PANE" @ttyd_codex_dir "${directory##*.}"
+  fi
   # Remote resume restores the thread's existing permissions. The CLI rejects
   # a permission override on this path. Keep the original new-thread arguments.
   if [[ ${@: -3:1} == resume && ${!#} == --yolo ]]; then

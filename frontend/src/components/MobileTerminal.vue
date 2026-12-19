@@ -534,7 +534,7 @@ function composerEnter(event) {
   void send()
 }
 async function send(key = 'Enter', withText = true) {
-  if (sending.value || imageUploading.value || uploadRequest || !session.value || store.cachedSnapshot) return
+  if (props.suspended || sending.value || imageUploading.value || uploadRequest || !session.value || store.cachedSnapshot) return
   // Vue postpones v-model updates during IME composition; send the visible text.
   const name = session.value.name, text = withText ? (composerInput.value?.value ?? draft.value) : ''
   const generation = session.value.createdAt || '', identity = draftKey(session.value), threadId = session.value.codexThreadId || session.value.resumeThreadId || null

@@ -20,10 +20,11 @@ class CodexRpc extends EventEmitter {
     } else {
       // Match the Hub terminal launcher: systemd may not inherit the proxy/PATH
       // configured by the user's interactive shell. Arguments stay separate.
+      const exe = require('./codex-launch').codexExecutable();
       const shell = process.platform !== 'win32' && require('node:fs').existsSync('/bin/bash');
       this.child = shell
-        ? spawn('/bin/bash', ['-ic', 'exec "$@"', 'hub-codex-account', 'codex', 'app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
-        : spawn('codex', ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+        ? spawn('/bin/bash', ['-ic', 'exec "$@"', 'hub-codex-account', exe, 'app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
+        : spawn(exe, ['app-server', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
       this.child.on('error', () => this.close()); this.child.on('exit', () => this.close());
       this.child.stdin.on('error', () => this.close());
       this.lines = createInterface({ input: this.child.stdout });
