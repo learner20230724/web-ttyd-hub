@@ -2,6 +2,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { applyEvent } = require('./codex-activity');
+const { supportsZstd, readZstdWindow } = require('./codex-rollout');
+const { O_RDONLY, O_NOFOLLOW = 0 } = require('node:fs').constants;
 
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const homeDirectory = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -21,10 +23,25 @@ function timestamp(value) {
   const n = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
   return Number.isFinite(n) && n >= 0 && n < 8.64e15 ? new Date(n).toISOString() : null;
 }
-async function readChunk(filename, limit, tail = false) {
-  const handle = await fs.open(filename, 'r');
+function inside(root, value) {
+  const relative = path.relative(pathKey(root), pathKey(value));
+  return !!relative && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+function inSessions(root, file) {
+  return inside(root, file) &&
+    (file.endsWith('.jsonl') || (supportsZstd && file.endsWith('.jsonl.zst')));
+}
+async function readChunk(filename, limit, tail = false, identity) {
+  const handle = await fs.open(filename, O_RDONLY | O_NOFOLLOW);
   try {
     const stat = await handle.stat();
+    if (identity && identity !== [stat.dev, stat.ino].join(':')) throw new Error('会话文件已变更，请刷新列表');
+    if (filename.endsWith('.zst')) {
+      const { bytes, size } = await readZstdWindow(handle, limit, tail ? Infinity : limit);
+      let text = bytes.toString('utf8');
+      if (tail && size > limit) text = text.slice(text.indexOf('\n') + 1);
+      return { text, stat, truncated: size > limit };
+    }
     const offset = tail ? Math.max(0, stat.size - limit) : 0;
     const buffer = Buffer.alloc(Math.min(stat.size, limit));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
@@ -80,7 +97,8 @@ class CodexHistory {
       for (const entry of entries) {
         const filename = path.join(dir, entry.name);
         if (entry.isDirectory() && depth < 4) await walk(filename, depth + 1);
-        if (!entry.isFile() || !/^rollout-.*\.jsonl$/.test(entry.name)) continue;
+        if (!entry.isFile() || !/^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name) ||
+            (entry.name.endsWith('.zst') && !supportsZstd)) continue;
         try {
           const { text, stat } = await readChunk(filename, 128 * 1024);
           const first = JSON.parse(text.split('\n')[0]);
@@ -101,12 +119,45 @@ class CodexHistory {
     await walk(path.join(this.home, 'sessions'));
     return rows;
   }
+  async availableRows(rows) {
+    const sessions = path.join(this.home, 'sessions');
+    let root;
+    try { root = await fs.realpath(sessions); } catch { return []; }
+    // SQLite can retain old paths indefinitely. Never follow an unrelated
+    // indexed path (including a network share) just to populate the picker.
+    const available = [], folders = new Map();
+    // A compressed rollout retains its original .jsonl path in SQLite.
+    // Read each containing directory once and prefer the live file on resume.
+    async function contents(dir) {
+      const real = await fs.realpath(dir);
+      if (pathKey(root) !== pathKey(real) && !inside(root, real)) return new Map();
+      const entries = await fs.readdir(real, { withFileTypes: true });
+      return new Map(entries.filter(x => x.isFile()).map(x => [pathKey(path.join(dir, x.name)), path.join(real, x.name)]));
+    }
+    for (let i = 0; i < rows.length; i += 16) {
+      const batch = await Promise.all(rows.slice(i, i + 16).map(async row => {
+        const file = row.rolloutPath;
+        if (!isProjectPath(file) || (!inSessions(sessions, file) && !inSessions(root, file))) return;
+        try {
+          const dir = path.dirname(file);
+          if (!folders.has(dir)) folders.set(dir, contents(dir));
+          const names = await folders.get(dir);
+          const key = pathKey(file);
+          const candidate = names.get(key) || (supportsZstd && file.endsWith('.jsonl') && names.get(key + '.zst'));
+          if (candidate && inSessions(root, candidate)) return { ...row, rolloutPath: candidate };
+        } catch { /* A deleted or inaccessible rollout cannot be resumed. */ }
+      }));
+      available.push(...batch.filter(Boolean));
+    }
+    return available;
+  }
   async load() {
     if (this.rows && Date.now() < this.expires) return this.rows;
     if (this.pending) return this.pending;
     this.pending = (async () => {
       const names = await this.index();
-      const rows = await this.database() ?? await this.rollouts();
+      const indexed = await this.database();
+      const rows = indexed ?? await this.rollouts();
       const unique = new Map();
       for (const row of rows) {
         if (!THREAD_ID.test(row.id) || !isProjectPath(row.cwd) ||
@@ -114,11 +165,15 @@ class CodexHistory {
             typeof row.rollout_path !== 'string') continue;
         const index = names.get(row.id);
         const updatedAt = timestamp(row.updated_at) || timestamp(index?.updated_at) || timestamp(row.created_at);
+        if (row.rollout_path.endsWith('.zst') && unique.has(row.id.toLowerCase())) continue;
         unique.set(row.id.toLowerCase(), { id: row.id.toLowerCase(), cwd: path.resolve(row.cwd),
           title: cleanTitle(index?.thread_name || row.name || row.title) || `Codex ${row.id.slice(0, 8)}`,
           createdAt: timestamp(row.created_at), updatedAt, rolloutPath: row.rollout_path });
       }
-      this.rows = [...unique.values()].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') || a.id.localeCompare(b.id));
+      const candidates = [...unique.values()];
+      // The fallback has already read each file in the local sessions directory.
+      const available = indexed ? await this.availableRows(candidates) : candidates;
+      this.rows = available.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') || a.id.localeCompare(b.id));
       this.expires = Date.now() + this.cacheMs;
       return this.rows;
     })();
@@ -132,8 +187,7 @@ class CodexHistory {
     let file, root;
     try { [file, root] = await Promise.all([fs.realpath(row.rolloutPath), fs.realpath(path.join(this.home, 'sessions'))]); }
     catch { throw new Error('会话文件已移除或不可读取'); }
-    const relative = path.relative(root, file);
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !file.endsWith('.jsonl')) throw new Error('会话文件不在 Codex 历史目录中');
+    if (!inSessions(root, file)) throw new Error('会话文件不在 Codex 历史目录中');
     const { text, stat } = await readChunk(file, 128 * 1024);
     let meta;
     try { meta = JSON.parse(text.split('\n')[0]); } catch {}
@@ -143,7 +197,7 @@ class CodexHistory {
   }
   async preview(cwd, id) {
     const row = await this.thread(cwd, id);
-    const { text, truncated } = await readChunk(row.rolloutPath, 512 * 1024, true);
+    const { text, truncated } = await readChunk(row.rolloutPath, 512 * 1024, true, row.fileIdentity);
     const state = { messages: [], sequence: 0 };
     for (const line of text.split('\n')) try {
       const event = JSON.parse(line);

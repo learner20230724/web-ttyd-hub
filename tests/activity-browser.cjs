@@ -168,7 +168,8 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
       await page.locator('.activity-counters.stale .working-badge').waitFor();
       assert.equal(await page.getByLabel('消息输入').inputValue(), '保留这条尚未发送的中文草稿');
       failing = false; manager.emit('session:activity', sessions[0]);
-      await page.locator('.mobile-session-header .activity-badge.busy').waitFor();
+      // A disconnected session keeps its busy badge. Cycling requires a fresh state.
+      await page.locator('.mobile-session-header .activity-badge.busy:not(.stale)').waitFor();
       assert.equal(await page.locator('.working-badge').textContent(), '1');
       await page.screenshot({ path: path.join(output, `status-mobile-${width}.png`) });
       const overflow = await page.evaluate(() => ({ root: document.documentElement.scrollWidth, width: innerWidth, toolbar: document.querySelector('.toolbar').scrollWidth }));

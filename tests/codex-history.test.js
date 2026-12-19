@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { CodexHistory } = require('../server/services/codex-history');
+const { readTranscript } = require('../server/services/codex-transcript');
+const { zstdCompressSync } = require('node:zlib');
 const { getProjects, resolveProject } = require('../server/services/codex-projects');
 const { codexArgs, launchOptions } = require('../server/services/codex-launch');
 const SessionState = require('../server/services/session-state');
@@ -81,19 +83,96 @@ test('SQLite metadata is read-only; archived/agent sessions and outside rollout 
   const db = new DatabaseSync(database);
   db.exec('CREATE TABLE threads (id TEXT, cwd TEXT, rollout_path TEXT, title TEXT, archived INTEGER, source TEXT, updated_at INTEGER)');
   const insert = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?)');
-  insert.run(id(1), f.a, file, 'SQLite title', 0, 'cli', 1700000000);
+  insert.run(id(1), f.a, path.toNamespacedPath(file), 'SQLite title', 0, 'cli', 1700000000);
   insert.run(id(2), f.a, file, 'Hidden archive', 1, 'cli', 1700000000);
   insert.run(id(3), f.a, file, 'Hidden subagent', 0, '{"subagent":{}}', 1700000000);
   const outside = path.join(f.tmp, 'outside.jsonl'); fs.copyFileSync(file, outside);
   insert.run(id(4), f.a, outside, 'Unsafe file', 0, 'cli', 1700000000);
+  const missing = f.rollout(5);
+  fs.unlinkSync(missing);
+  insert.run(id(5), f.a, missing, 'Stale index', 0, 'cli', 1710000000);
+  const directory = path.join(path.dirname(file), 'not-a-file.jsonl');
+  fs.mkdirSync(directory);
+  insert.run(id(6), f.a, directory, 'Not a file', 0, 'cli', 1700000000);
+  const archive = f.rollout(7, f.a, {}, [], 'archived_sessions');
+  insert.run(id(7), f.a, archive, 'Archived outside live directory', 0, 'cli', 1700000000);
+  const link = path.join(f.home, 'sessions', 'elsewhere');
+  fs.symlinkSync(path.dirname(archive), link, process.platform === 'win32' ? 'junction' : 'dir');
+  insert.run(id(8), f.a, path.join(link, path.basename(archive)), 'Redirect', 0, 'cli', 1700000000);
   db.close();
   const before = fs.readFileSync(database);
   const history = new CodexHistory(f.home);
-  assert.equal((await history.load()).length, 2);
+  assert.deepEqual((await history.load()).map(row => row.id), [id(1)]);
+  assert.equal((await getProjects()).projects.find(project => project.path === f.a).sessionCount, 1);
   assert.equal((await history.thread(f.a, id(1))).title, 'SQLite title');
-  await assert.rejects(history.thread(f.a, id(4)), /历史目录/);
+  for (const n of [4, 5, 6, 7, 8]) await assert.rejects(history.thread(f.a, id(n)), /不存在/);
+  // The cache is only a list. Revalidate metadata and containment on each open.
+  f.rollout(1, f.b);
+  await assert.rejects(history.thread(f.a, id(1)), /元数据/);
+  f.rollout(1, f.a, { id: id(9) });
+  await assert.rejects(history.thread(f.a, id(1)), /元数据/);
+  fs.renameSync(path.dirname(file), path.dirname(file) + '-old');
+  fs.symlinkSync(path.dirname(archive), path.dirname(file), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.copyFileSync(archive, file);
+  await assert.rejects(history.thread(f.a, id(1)), /历史目录/);
   assert.deepEqual(fs.readFileSync(database), before);
 });
+
+test('Compressed rollouts keep indexed projects, filtered previews and transcript paging without disk copies',
+  { skip: !zstdCompressSync }, async t => {
+    const f = fixture(t);
+    const events = [message('user', '开头'), message('assistant', 'private', 'analysis'),
+      ...Array.from({ length: 650 }, (_, i) => message('assistant', 'answer ' + i + ' ' + 'x'.repeat(18000))),
+      message('assistant', '结尾', 'final')];
+    const original = f.rollout(1, f.a, {}, events), compressed = original + '.zst';
+    const raw = fs.readFileSync(original);
+    const frames = Buffer.concat([zstdCompressSync(raw.subarray(0, 350000)), zstdCompressSync(raw.subarray(350000))]);
+    fs.writeFileSync(compressed, frames);
+    fs.unlinkSync(original);
+    const indexed = new CodexHistory(f.home);
+    indexed.database = async () => [{ id: id(1), cwd: f.a, rollout_path: path.toNamespacedPath(original) }];
+    const [row] = await indexed.load();
+    assert.equal(row.id, id(1));
+    assert.ok(row.rolloutPath.endsWith('.jsonl.zst'));
+    assert.equal((await indexed.preview(f.a, id(1))).messages.at(-1).text, '结尾');
+    const thread = await indexed.thread(f.a, id(1));
+    await assert.rejects(indexed.thread(f.b, id(1)), /不属于/);
+    const read = query => readTranscript(thread.rolloutPath, id(1), query, thread.fileIdentity);
+    const last = await read({});
+    assert.match(last.text, /结尾/);
+    assert.ok(last.before);
+    assert.equal((await read({ after: last.after })).text, '');
+    const previous = await read({ before: last.before });
+    assert.equal(previous.end, last.start);
+    assert.equal((await read({ after: previous.after })).start, last.start);
+    await assert.rejects(readTranscript(thread.rolloutPath, id(1), {}, 'wrong'), { status: 409 });
+    assert.equal(fs.existsSync(original), false);
+    assert.deepEqual(fs.readFileSync(compressed), frames);
+    const fallback = new CodexHistory(f.home, { sqlite: false });
+    assert.equal((await fallback.load())[0].title, '开头');
+    f.rollout(1, f.a, {}, [message('user', '继续')]);
+    indexed.expires = 0;
+    assert.equal((await indexed.preview(f.a, id(1))).messages.at(-1).text, '继续');
+    const live = new CodexHistory(f.home, { sqlite: false });
+    assert.equal((await live.load()).length, 1);
+    assert.equal((await live.preview(f.a, id(1))).messages.at(-1).text, '继续');
+  });
+
+test('Compressed rollout metadata, real location and original identifier must still agree',
+  { skip: !zstdCompressSync }, async t => {
+    const f = fixture(t);
+    const file = f.rollout(2, f.b);
+    fs.writeFileSync(file + '.zst', zstdCompressSync(fs.readFileSync(file)));
+    fs.unlinkSync(file);
+    const history = new CodexHistory(f.home);
+    history.database = async () => [{ id: id(2), cwd: f.a, rollout_path: file + '.zst' }];
+    await assert.rejects(history.preview(f.a, id(2)), /元数据/);
+    const wrong = f.rollout(3);
+    fs.writeFileSync(file + '.zst', zstdCompressSync(fs.readFileSync(wrong)));
+    await assert.rejects(history.preview(f.a, id(2)), /元数据/);
+    fs.writeFileSync(file + '.zst', 'invalid compressed content');
+    await assert.rejects(history.preview(f.a, id(2)));
+  });
 
 test('Resume IDs round-trip in durable state and launch arguments are injection-safe', t => {
   const f = fixture(t);

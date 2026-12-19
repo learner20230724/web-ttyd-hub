@@ -7,6 +7,7 @@ const gzip = promisify(require('node:zlib').gzip);
 const { O_RDONLY, O_NOFOLLOW = 0 } = require('node:fs').constants;
 const { applyEvent, completionLabel, isCompaction } = require('./codex-activity');
 const { history, THREAD_ID } = require('./codex-history');
+const { zstdReader } = require('./codex-rollout');
 const { currentThread } = require('./session-identity');
 
 const PAGE_BYTES = 512 * 1024;
@@ -207,10 +208,12 @@ async function readTranscript(filename, threadId, { before, after } = {}, expect
   if (before !== undefined && after !== undefined) throw new Error('一次只能指定一个阅读位置');
   const token = before ?? after;
   if (token !== undefined && (typeof token !== 'string' || !/^\d{1,16}\.[\w-]{22}\.[\w-]{22}\.\d{1,16}-\d{1,16}$/.test(token))) throw new Error('无效的全文位置');
-  const handle = await fs.open(filename, O_RDONLY | O_NOFOLLOW);
+  const file = await fs.open(filename, O_RDONLY | O_NOFOLLOW);
   try {
-    const stat = await handle.stat();
-    if (expectedIdentity && expectedIdentity !== `${stat.dev}:${stat.ino}`) throw stale();
+    const physical = await file.stat();
+    if (expectedIdentity && expectedIdentity !== `${physical.dev}:${physical.ino}`) throw stale();
+    const handle = filename.endsWith('.zst') ? await zstdReader(file, token && Number(token.split('.')[0]), !!after) : file;
+    const stat = handle === file ? physical : { ...physical, size: handle.size };
     const source = digest(['v2', threadId, stat.dev, stat.ino, stat.birthtimeMs].join(':'));
     const offset = token === undefined ? stat.size : Number(token.split('.')[0]);
     const stamp = stat.size + '-' + Math.round(stat.mtimeMs * 1000);
@@ -247,11 +250,12 @@ async function readTranscript(filename, threadId, { before, after } = {}, expect
       offsetChars += part.text.length + 2;
     }
     const latest = await fs.stat(filename);
-    if (latest.dev !== stat.dev || latest.ino !== stat.ino || latest.size < stat.size ||
-        (latest.size === stat.size && latest.mtimeMs !== stat.mtimeMs)) throw stale();
+    if (latest.dev !== physical.dev || latest.ino !== physical.ino || latest.size < physical.size ||
+        (latest.size === physical.size && latest.mtimeMs !== physical.mtimeMs) ||
+        (handle !== file && latest.size !== physical.size)) throw stale();
     return { source, start, end, records, model, text: parts.filter(part => part.text).map(part => part.text).join('\n\n'), before: start ? await cursor(handle, source, start, stamp) : null,
       after: await cursor(handle, source, end, stamp), more };
-  } finally { await handle.close(); }
+  } finally { await file.close(); }
 }
 async function sessionTranscript(manager, session, query) {
   const id = currentThread(session);
