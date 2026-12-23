@@ -78,6 +78,8 @@ See [terminal stream architecture and tests](docs/terminal-stream.md). The origi
 
 Use the [Android download and installation instructions](android/README.md#安装与使用), enter the gateway URL and sign in. Use the device bar to switch machines within that Hub. The app's connection menu also lets you switch between saved servers, with credentials encrypted separately for each origin and authentication realm. The Android 8+ WebView client supports touch history navigation, text selection and paste, terminal keys and keyboard-aware resizing.
 
+On a legacy HTTP connection, choose “切换到多机版” and copy the advertised HTTPS address. Press Android Back, choose “添加服务器”, paste the address and sign in once. Saved connections and unsent drafts stay with their original site. Transient device list failures retry in the foreground. A standalone Hub keeps its single-machine interface.
+
 ## Session ordering and pins
 
 Drag the **⠿** handle to reorder sessions with a mouse or touch. Toggle the pin button to keep a session above ordinary sessions; reorder within each group. Focus the handle and use Up/Down for keyboard ordering, or Escape to cancel a drag. Read receipts, pins and ordering persist on the Hub and synchronize across computers, browsers and the Android app. Reading a completed reply clears its green indicator everywhere; stale receipts cannot mark a later reply as read. Clients reconcile after reconnecting, and pending operations survive a reload in the same tab/WebView. Selected sessions, drafts and reading preferences remain local. Reordering does not switch the selected session or recreate its terminal.

@@ -7,6 +7,7 @@ const { EventEmitter, once } = require('node:events');
 const express = require('express');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
+const android = 'Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Chrome/139.0 Mobile Safari/537.36 TTYdHub TTYdHubGallery/1';
 const devices = [
   { id: 'cloud', label: '观测站', local: true, available: true },
   { id: 'a', label: '工作间一', local: false, available: true },
@@ -51,7 +52,7 @@ for (const { id } of devices) {
     if (offline.has(id)) return res.status(503).json({ error: '模拟设备暂时离线' });
     next();
   });
-  router.get('/api/sessions', (_, res) => res.json({ sessions: [session] }));
+  router.get('/api/sessions', (_, res) => res.json({ build: 'old-runtime', sessions: [session] }));
   router.get('/api/sessions/shells', (_, res) => res.json({
     platform: id === 'b' ? 'win32' : 'linux', shells: [{ id: 'codex', name: 'Codex' }]
   }));
@@ -88,7 +89,7 @@ const terminal = require('./synthetic-terminal.cjs')(server, { sessions: new Map
 
 async function check(browser, mobile) {
   const page = await browser.newPage({ viewport: mobile ? { width: 360, height: 755 } : { width: 1366, height: 820 },
-    isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' });
+    isMobile: mobile, hasTouch: mobile, userAgent: mobile ? android : undefined, serviceWorkers: 'block' });
   page.setDefaultTimeout(6500);
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
@@ -166,6 +167,16 @@ async function check(browser, mobile) {
   await control('cloud').waitFor();
   assert.equal(await control('cloud').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('.device-nav [data-device]').count(), devices.length);
+  if (mobile) {
+    for (const width of [320, 412, 360]) {
+      await page.setViewportSize({ width, height: 755 });
+      assert(await page.locator('[data-device]').evaluateAll(items => items.every(item => {
+        const rect = item.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth && rect.height >= 40 &&
+          item.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      })), 'each device must be directly tappable at ' + width);
+    }
+  }
   const skip = page.getByRole('button', { name: '跳过', exact: true });
   if (await skip.isVisible()) await activate(skip);
   await addDraft('cloud');
@@ -225,16 +236,149 @@ async function check(browser, mobile) {
   await page.close();
 }
 
+async function checkDiscovery(browser) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 690 }, isMobile: true,
+    hasTouch: true, userAgent: android, serviceWorkers: 'block' });
+  page.setDefaultTimeout(5000);
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const home = origin + mount + '/';
+  const draft = page.getByLabel('消息输入', { exact: true });
+  const list = page.getByRole('navigation', { name: '终端设备' });
+  const retry = page.getByRole('button', { name: '重新检查' });
+  const secure = 'https://hub.example.test/';
+  let calls = 0, reply;
+  const failures = [];
+  let entryChecks = 0, offerUpdate = false;
+  page.on('pageerror', error => failures.push(error.message));
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) { failures.push(url.origin); return route.abort(); }
+    if (url.href === home && route.request().resourceType() === 'fetch') {
+      entryChecks++;
+      if (offerUpdate) return route.fulfill({ contentType: 'text/html',
+        body: '<script type="module" src="/assets/new-version.js"></script>' });
+    }
+    if (url.pathname !== mount + '/api/devices') return route.continue();
+    calls++;
+    return route.fulfill(reply);
+  });
+  await page.addInitScript(({ mount, session }) => {
+    if (location.protocol === 'about:') return;
+    localStorage.setItem('web-ttyd-hub.last-session.v1' + (mount ? ':' + mount : ''),
+      JSON.stringify({ name: session.name, createdAt: session.createdAt }));
+    // On plain HTTP, Android WebView has no async Clipboard API.
+    Object.defineProperty(navigator, 'clipboard', { value: undefined });
+    document.addEventListener('copy', () => { window.copiedText = getSelection().toString(); });
+  }, { mount, session });
+  reply = { status: 403, headers: { 'X-Hub-Secure-Entry': secure } };
+  await page.goto(home);
+  await draft.fill('尚未发送');
+  await page.getByRole('button', { name: '切换到多机版' }).tap();
+  await page.getByText(/添加服务器/).waitFor();
+  await page.getByRole('button', { name: '复制地址' }).tap();
+  assert.equal(await page.evaluate(() => window.copiedText), secure);
+  if (process.env.HUB_DEVICE_PREVIEWS) {
+    fs.mkdirSync(process.env.HUB_DEVICE_PREVIEWS, { recursive: true });
+    await page.screenshot({ path: path.join(process.env.HUB_DEVICE_PREVIEWS, 'entry.png'), animations: 'disabled' });
+  }
+  await page.getByRole('button', { name: '收起', exact: true }).tap();
+  assert.equal(page.url(), home);
+  assert.equal(await draft.inputValue(), '尚未发送');
+  assert.equal(calls, 1);
+  reply = { status: 403, headers: { 'X-Hub-Secure-Entry': 'https://other.test@hub.example.test/?secret=1' } };
+  await page.reload();
+  await retry.waitFor();
+  assert.equal(await page.getByText('切换到多机版').count(), 0);
+  assert.equal(await list.count(), 0);
+  reply = { status: 401 };
+  await page.reload();
+  await page.getByRole('button', { name: '重新登录' }).waitFor();
+  const before = calls;
+  reply = { status: 503 };
+  await page.getByRole('button', { name: '重新登录' }).tap();
+  await retry.waitFor();
+  assert.equal(await draft.inputValue(), '尚未发送');
+  const checked = entryChecks;
+  const visibility = visible => page.evaluate(visible => {
+    window.dispatchEvent(new CustomEvent('hub:visibility', { detail: { visible } }));
+  }, visible);
+  await visibility(false);
+  await page.waitForTimeout(3300);
+  assert.equal(calls, before + 1, 'do not poll during background suspension');
+  await visibility(true);
+  await page.getByText('设备列表暂时不可用', { exact: true }).waitFor();
+  reply = { json: { devices } };
+  await list.waitFor({ timeout: 9000 });
+  assert.equal(calls, before + 3, 'automatic recovery without sending or reloading');
+  assert.equal(entryChecks, checked, 'no repeated HTML checks during reconciliation');
+  assert.equal(await page.getByRole('button', { name: '更新', exact: true }).count(), 0);
+  await page.context().setOffline(true);
+  await page.getByText('网络已断开，联网后可切换设备').waitFor();
+  assert.equal(await list.locator('button:disabled').count(), devices.length);
+  await page.context().setOffline(false);
+  await list.locator('button:enabled').first().waitFor();
+  assert.equal(await draft.inputValue(), '尚未发送');
+  assert.equal(calls, before + 3, 'no duplicate discovery after success');
+  // A failed discovery in a remote workspace must never start the local store.
+  await page.goto('about:blank');
+  const starts = [requests.length, sockets.length];
+  reply = { json: { devices: [devices[0], devices[0]] } };
+  await page.goto(origin + prefix('a') + '/');
+  await retry.waitFor();
+  assert.equal(await draft.count(), 0);
+  assert.equal(await list.count(), 0);
+  assert.equal(requests.length, starts[0]);
+  assert.equal(sockets.length, starts[1]);
+  const prior = calls;
+  reply = { json: { devices } };
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new CustomEvent('hub:visibility', { detail: { visible: true } }));
+  });
+  await list.waitFor();
+  await page.locator('[data-device="a"][aria-pressed=true]').waitFor();
+  assert.equal(calls, prior + 1);
+  // Neither a stuck body reader nor a late response may take over the next attempt.
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    const start = window.setTimeout;
+    let first = true;
+    window.setTimeout = (fn, ms, ...args) => start(fn, ms === 10000 ? 250 : ms, ...args);
+    window.fetch = async (url, ...args) => {
+      if (first && String(url).endsWith('/api/devices')) {
+        first = false;
+        return { status: 200, ok: true, json: () => new Promise(resolve => { window.late = resolve; }) };
+      }
+      return original(url, ...args);
+    };
+  });
+  offerUpdate = true;
+  await page.goto(home);
+  await page.getByRole('button', { name: '更新', exact: true }).waitFor();
+  await page.getByText('设备列表读取超时').waitFor();
+  await retry.tap();
+  await list.waitFor();
+  await page.evaluate(() => window.late({ devices: [] }));
+  assert.equal(await list.locator('button').count(), devices.length);
+  assert.equal(await draft.inputValue(), '尚未发送');
+  assert.deepEqual(failures, []);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(leaks, []);
+  await page.close();
+}
+
 (async () => {
   let browser;
   try {
     if (!server.listening) await once(server, 'listening');
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+    await checkDiscovery(browser);
     await check(browser, false);
     await check(browser, true);
     legacy = true;
     await check(browser, false);
-    console.log('Device navigation: full Hub desktop/touch, isolated drafts, files, usage, streams, reconnect and legacy fallback passed');
+    await check(browser, true);
+    console.log('Device navigation: desktop and Android, legacy entry, discovery recovery, isolation, usage, streams and reconnect passed');
   } finally {
     await browser?.close();
     terminal.close();

@@ -266,6 +266,19 @@ HUB_ALLOWED_ORIGINS=http://127.0.0.1:3100
 
 每台活跃目标复用一条 SSH 连接。断开时，进行中的请求结束，后续请求可以重建连接。切回原设备后先核对终端输出，再决定是否重发输入。各机认证材料留在各自设备上。
 
+**兼容安卓应用保存的旧 HTTP 入口。** 在原有登录校验后，仅为旧入口的 `/api/devices` 响应附上公开的多机站点根地址。示例中的域名换成已验证的 HTTPS 入口，保留末尾斜杠。旧入口继续拒绝设备访问，不配置多机代理凭据。应用只在 HTTP 入口收到 403 和有效地址后显示复制引导。不要将登录凭据、查询参数或用户数据写入该头。
+
+```caddyfile
+# 放在旧站点已认证的 handle 内，沿用原后端地址
+route {
+    @deviceList path /api/devices
+    header @deviceList X-Hub-Secure-Entry https://hub.example.org/
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+单机部署的设备接口返回 404，沿用单机界面。网络错误或设备清单损坏时，前台按 3、6、12、24、30 秒间隔重试，此后每 30 秒一次。进入后台或断网时暂停，恢复后立即检查。登录失效和权限不足需要用户操作。运行 `node tests/device-navigation-browser.cjs` 验证手机、桌面、旧入口和故障恢复。
+
 ### 4. 核对操作目标
 
 运行 `node --test tests/device-terminals.test.js tests/hub-link.test.js`。构建前端后运行 `node tests/device-navigation-browser.cjs`。部署后再走一遍以下路径。

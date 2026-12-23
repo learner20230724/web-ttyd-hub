@@ -18,6 +18,26 @@ export const useSessionStore = defineStore('sessions', () => {
   window.ttydDiagnostics = diagnosticView
   onScopeDispose(() => { if (window.ttydDiagnostics === diagnosticView) delete window.ttydDiagnostics })
   const updateAvailable = ref(false)
+  // Signed web assets may be live while a busy Hub still reports the previous
+  // server revision. Check the actual entry once before offering a reload.
+  let checkedBuild
+  async function checkUpdate(build) {
+    if (remotePage || !build || build === 'unknown' || typeof __HUB_BUILD__ === 'undefined' || checkedBuild === build) return
+    checkedBuild = build
+    updateAvailable.value = false
+    if (build === __HUB_BUILD__) return
+    const script = document.querySelector('script[type="module"][src]')?.getAttribute('src')
+    if (!script) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10000)
+    try {
+      const response = await fetch(hubUrl('/'), { cache: 'no-store', redirect: 'error', signal: controller.signal })
+      if (!response.ok) return
+      const entry = (await response.text()).match(/<script[^>]*type="module"[^>]*src="([^"]+)"/)?.[1]
+      if (checkedBuild === build && entry) updateAvailable.value = entry !== script
+    } catch { /* Keep the current workspace usable if the page cannot be verified. */ }
+    finally { clearTimeout(timer) }
+  }
   const clock = ref(Date.now())
   const checked = new Map()
   const stale = session => cachedSnapshot.value || (checked.has(session.name) && clock.value - checked.get(session.name) > 20000)
@@ -218,9 +238,9 @@ export const useSessionStore = defineStore('sessions', () => {
   window.addEventListener('hub:state', receiveBodyState)
   onScopeDispose(() => window.removeEventListener('hub:state', receiveBodyState))
   function receiveList(data) {
-    if (!remotePage && data.build && data.build !== 'unknown' && typeof __HUB_BUILD__ !== 'undefined') updateAvailable.value = data.build !== __HUB_BUILD__
     const nextEpoch = data.stateEpoch || data.sessions.find(s => s.stateEpoch)?.stateEpoch
     if (!order.confirm(nextEpoch)) { record('retired-snapshot'); return false }
+    checkUpdate(data.build)
     record('snapshot', { epoch: nextEpoch })
     data.sessions = data.sessions.map(s => {
       const current = sessions.value.find(x => x.name === s.name && x.createdAt === s.createdAt && (x.codexThreadId || x.resumeThreadId || '') === (s.codexThreadId || s.resumeThreadId || ''))

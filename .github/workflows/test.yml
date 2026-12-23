@@ -49,6 +49,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: node tests/images-terminal-browser.cjs
       - run: node tests/codex-picker-browser.cjs
+      - run: node tests/device-navigation-browser.cjs
       - run: node tests/mobile-input-browser.cjs
       - run: node tests/codex-mobile-browser.cjs
       - run: node tests/activity-browser.cjs
