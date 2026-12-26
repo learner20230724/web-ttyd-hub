@@ -34,6 +34,7 @@ let savedReading = {};
 try { savedReading = JSON.parse(localStorage.getItem(readingKey)) || {}; } catch {}
 const navigationOpen = ref(false);
 const isMobile = window.matchMedia('(pointer: coarse)').matches;
+const mobileDevice = computed(() => isMobile && devices.value?.selected);
 const selected = computed(() => store.sessions.find(s => s.name === store.current));
 const codexSelected = computed(() => selected.value?.shell === 'codex' || selected.value?.activity?.detected || Boolean(selected.value?.codexThreadId));
 const viewPrefix = scopedStorageKey('web-ttyd-hub.session-view.v1');
@@ -156,11 +157,11 @@ function handleMobileOverlayClick() {
 
 <template>
   <div class="app-layout">
-    <DeviceNav ref="devices" :waiting="waiting" :failed="store.connectionIssue" @activate="activate" @retry="retryDevice" />
+    <DeviceNav ref="devices" :mobile="isMobile" :waiting="waiting" :failed="store.connectionIssue" @activate="activate" @retry="retryDevice" />
     <div v-if="admitted" class="hub-workspace" :inert="waiting" v-show="!waiting"
       @click.capture="devices?.interact($event)">
-    <header class="toolbar glass">
-      <button v-if="store.updateAvailable" class="icon-btn" @click="updatePage">更新</button>
+    <header class="toolbar glass" :class="{ 'device-toolbar': mobileDevice }">
+      <button v-if="store.updateAvailable" class="icon-btn update-btn" @click="updatePage">更新</button>
       <div class="toolbar-left">
         <button
           class="icon-btn toggle-btn"
@@ -184,8 +185,18 @@ function handleMobileOverlayClick() {
             <line x1="3" y1="18" x2="21" y2="18"></line>
           </svg>
         </button>
-        <img :src="ttydIcon" class="brand-logo" width="32" height="32" alt="" />
-        <h1 class="toolbar-title"><template v-if="isMobile">TTYD<span class="brand-suffix"> Hub</span></template><template v-else>Web TTYd Hub</template></h1>
+        <button v-if="mobileDevice" type="button" class="device-trigger" aria-haspopup="dialog"
+          :aria-label="`切换设备，当前为${mobileDevice.label}`" :aria-expanded="devices.pickerOpen"
+          aria-controls="device-picker" @click="devices.showPicker()">
+          <span>{{ mobileDevice.label }}</span>
+          <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true">
+            <path d="M1.5 1.5 6 6l4.5-4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <template v-else>
+          <img :src="ttydIcon" class="brand-logo" width="32" height="32" alt="" />
+          <h1 class="toolbar-title"><template v-if="isMobile">TTYD<span class="brand-suffix"> Hub</span></template><template v-else>Web TTYd Hub</template></h1>
+        </template>
         <div v-if="isMobile && (store.unreadCount || store.workingCount)" :class="['activity-counters', { stale: store.countsStale }]">
           <button v-if="store.unreadCount > 0" type="button" class="unread-shortcut"
             :aria-label="`查看下一个未读会话，共 ${store.unreadCount} 个`"
@@ -334,6 +345,30 @@ function handleMobileOverlayClick() {
   font-weight: 600;
   color: var(--text-primary);
   letter-spacing: -0.5px;
+}
+
+.device-toolbar .toolbar-left { min-width:0; }
+.device-trigger {
+  display:flex; align-items:center; gap:4px; min-width:0; min-height:44px; padding:0 2px;
+  border:0; background:transparent; color:var(--text-primary); font:inherit; font-weight:600; cursor:pointer;
+}
+.device-trigger span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.device-trigger svg { flex:none; color:#7dd3fc; }
+.device-toolbar .update-btn { flex:none; min-height:40px; border:0; background:transparent; color:#7dd3fc; }
+@media (max-width:440px) {
+  .device-toolbar { padding:0 4px !important; gap:2px; }
+  .device-toolbar .toolbar-left { gap:2px !important; }
+  .device-toolbar .reading-controls { gap:0; }
+  .device-toolbar .reading-control { min-width:36px; padding:3px; }
+  .device-toolbar .terminal-choice { width:36px; line-height:1.15; }
+}
+@media (max-width:389px) {
+  .device-toolbar .activity-counters { flex-direction:column; gap:0; }
+  .device-toolbar .activity-counters button:not(:only-child) { min-height:26px; padding:1px; }
+}
+@media (max-width:349px) {
+  .device-toolbar .toggle-btn, .device-toolbar .reading-control { min-width:34px; }
+  .device-toolbar .device-trigger { font-size:13px; gap:2px; padding:0; }
 }
 
 .main-area {

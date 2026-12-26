@@ -12,7 +12,7 @@ Web TTYd Hub is a self-hosted browser workspace for Codex and terminal sessions,
 
 ## Switch machines in one Hub
 
-When an administrator has connected multiple machines, select one in the device bar. The highlighted name and browser tab identify the active machine. Open an existing session or choose a project and start a new one. The first-use guide can be skipped at any step.
+When an administrator has connected multiple machines, tap the current machine name next to the menu on your phone. A check mark identifies the active machine. Tap another name to switch or tap outside to dismiss the list. On a desktop, use the device bar. Open an existing session or choose a project and start a new one. You can skip the first-use guide.
 
 Each selection opens the full Hub on that machine. Projects, [Codex history](docs/codex-history.md), account usage and remaining quota, conversations, attachments and live terminals all use the selected machine's services. Available features depend on its local software and account. Files you attach go to that machine. Switching keeps running tasks on their original hosts and separates browser drafts and session selections by device.
 
@@ -76,7 +76,7 @@ See [terminal stream architecture and tests](docs/terminal-stream.md). The origi
 
 ## Android client
 
-Use the [Android download and installation instructions](android/README.md#安装与使用), enter the gateway URL and sign in. Use the device bar to switch machines within that Hub. The app's connection menu also lets you switch between saved servers, with credentials encrypted separately for each origin and authentication realm. The Android 8+ WebView client supports touch history navigation, text selection and paste, terminal keys and keyboard-aware resizing.
+Use the [Android download and installation instructions](android/README.md#安装与使用), enter the gateway URL and sign in. Tap the current machine name to switch machines within that Hub. The app's connection menu also lets you switch between saved servers, with credentials encrypted separately for each origin and authentication realm. The Android 8+ WebView client supports touch history navigation, text selection and paste, terminal keys and keyboard-aware resizing.
 
 On a legacy HTTP connection, choose “切换到多机版” and copy the advertised HTTPS address. Press Android Back, choose “添加服务器”, paste the address and sign in once. Saved connections and unsent drafts stay with their original site. Transient device list failures retry in the foreground. A standalone Hub keeps its single-machine interface.
 

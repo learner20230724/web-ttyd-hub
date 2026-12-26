@@ -4,7 +4,7 @@ import { deviceId, devicePath, gatewayPath, remotePage } from '../utils/base.mjs
 import { pageHidden, receiveVisibility } from '../utils/page-visibility.mjs'
 import { untilAbort } from '../utils/request-deadline.mjs'
 
-const props = defineProps({ waiting:Boolean, failed:Boolean })
+const props = defineProps({ mobile:Boolean, waiting:Boolean, failed:Boolean })
 const emit = defineEmits(['activate', 'retry'])
 const devices = ref([]), nav = ref(null)
 const selected = computed(() => devices.value.find(d => remotePage ? !d.local && deviceId === d.id : d.local))
@@ -19,7 +19,14 @@ function finish() {
 function interact(event) {
   if (remotePage && guide.value && event.target.closest('button, textarea, .session-card, .terminal-host')) finish()
 }
-defineExpose({ interact })
+// Keep the picker mounted across a lost connection and the return of the workspace.
+const picker = ref(null), pickerOpen = ref(false)
+function showPicker() {
+  picker.value.showModal()
+  pickerOpen.value = true
+  nav.value.querySelector('[aria-pressed=true]')?.scrollIntoView({ block:'nearest' })
+}
+defineExpose({ interact, selected, pickerOpen, showPicker })
 
 const issue = ref(''), busy = ref(false), login = ref(false)
 const offline = ref(navigator.onLine === false)
@@ -87,7 +94,7 @@ async function refresh() {
     retryDelay = 3000
     if (rows.length === 1 && !remotePage) return
     devices.value = rows
-    nextTick(() => nav.value?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block:'nearest', inline:'nearest' }))
+    if (!props.mobile) nextTick(() => nav.value?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block:'nearest', inline:'nearest' }))
     if (selected.value) document.title = selected.value.label + ' · TTYd Hub'
     if (!remotePage) return
     if (!selected.value) issue.value = '设备不在授权名单中'
@@ -107,6 +114,7 @@ async function refresh() {
   }
 }
 function choose(device) {
+  if (props.mobile) picker.value.close()
   if (device === selected.value) return
   // Full navigation gives each Hub an independent store, socket and draft lifecycle.
   location.assign(device.local ? gatewayPath + '/' : devicePath(device.id) + '/')
@@ -151,7 +159,18 @@ onBeforeUnmount(() => {
     <span>{{ busy ? '正在读取设备列表…' : issue }}</span>
     <button type="button" :disabled="busy" @click="retry">{{ login ? '重新登录' : '重新检查' }}</button>
   </div>
-  <div v-if="devices.length" class="device-switcher">
+  <component v-if="devices.length" :is="mobile ? 'dialog' : 'div'" ref="picker"
+    :class="mobile ? ['device-picker', { 'modal-overlay': pickerOpen }] : 'device-switcher'"
+    :id="mobile ? 'device-picker' : undefined" :aria-label="mobile ? '切换设备' : undefined"
+    @close="pickerOpen = false" @click.self="mobile && picker.close()">
+    <div v-if="mobile" class="picker-heading">
+      <span>{{ guide ? '选择设备，打开它的会话列表' : '切换设备' }}</span>
+      <!-- The installed Android shell uses this hook to dismiss the frontmost panel on Back. -->
+      <button type="button" :data-action="pickerOpen ? 'close-history' : undefined"
+        :aria-label="guide ? '跳过' : '关闭设备列表'" @click="finish(); picker.close()">
+        <template v-if="guide">跳过</template><span v-else aria-hidden="true">×</span>
+      </button>
+    </div>
     <nav ref="nav" class="device-nav" :class="{ compact: devices.length >= 4 && devices.length <= 6 }" aria-label="终端设备">
       <button v-for="device of devices" :key="device.id" type="button"
         :data-device="device.id" :aria-pressed="selected === device" :disabled="offline"
@@ -160,17 +179,22 @@ onBeforeUnmount(() => {
         @click="choose(device)">
         <span>{{ device.label }}</span>
         <small v-if="!device.local && !device.available">未接入</small>
+        <span v-if="mobile && selected === device" class="checkmark" aria-hidden="true">✓</span>
       </button>
     </nav>
     <div v-if="offline" class="device-guide" role="status">网络已断开，联网后可切换设备</div>
-    <div v-else-if="guide && !waiting" class="device-guide" role="status">
+    <div v-else-if="!mobile && guide && !waiting" class="device-guide" role="status">
       <span>{{ !remotePage ? '选择一台设备，打开它的会话列表。' :
         '点击会话列表，继续已有会话或新建终端。' }}</span>
       <button type="button" @click="finish">跳过</button>
     </div>
-  </div>
+  </component>
   <div v-if="waiting" class="device-offline" role="status">
-    <strong v-if="selected">{{ selected.label }}</strong>
+    <button v-if="mobile && devices.length" type="button" class="device-trigger"
+      aria-haspopup="dialog" :aria-expanded="pickerOpen" aria-controls="device-picker" @click="showPicker">
+      <span>{{ selected?.label || '切换设备' }}</span> ▾
+    </button>
+    <strong v-else-if="selected">{{ selected.label }}</strong>
     <span>{{ busy ? '正在读取设备列表…' : issue || (failed ? '设备连接中断，正在重试…' : '正在连接…') }}</span>
     <div>
       <button v-if="issue || failed" type="button" :disabled="busy" @click="retry">{{ login ? '重新登录' : '重新检查' }}</button>
@@ -203,7 +227,7 @@ button:focus-visible { outline:2px solid #7dd3fc; outline-offset:-3px; }
 .device-offline { flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:10px; color:#b8c8db; }
 .device-offline strong { font-size:16px; color:#eef6ff; }
 .device-offline a, .device-offline button { display:inline-block; padding:10px 16px; line-height:24px; color:#9cdefd; }
-.device-offline button { border-radius:6px; background:#19344b; }
+.device-offline button { border-radius:6px; background:#19344b; max-width:90%; overflow-wrap:anywhere; }
 button:disabled { opacity:.6; cursor:default; }
 @media (max-width:768px) {
   .device-nav { padding:0 4px; gap:0; scrollbar-width:none; }
@@ -211,8 +235,30 @@ button:disabled { opacity:.6; cursor:default; }
   .device-guide { justify-content:space-between; gap:4px; padding:2px 8px 2px 12px; font-size:12px; }
 }
 @media (max-width:640px) and (min-height:480px) {
-  .device-nav.compact { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); }
-  .device-nav.compact button { padding:0 3px; flex-direction:column; gap:0; line-height:1.25; }
-  .device-nav.compact span { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .device-switcher .compact { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); }
+  .device-switcher .compact button { padding:0 3px; flex-direction:column; gap:0; line-height:1.25; }
+  .device-switcher .compact span { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+}
+.device-picker {
+  --top:calc(env(safe-area-inset-top) + var(--toolbar-height));
+  margin:var(--top) 0 0 calc(env(safe-area-inset-left) + 10px);
+  width:min(292px, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 20px));
+  max-height:calc(100dvh - var(--top) - env(safe-area-inset-bottom) - 10px);
+  overflow:auto; overscroll-behavior:contain; border:1px solid #33465c; border-radius:14px;
+  background:#101c2b; color:#eef6ff; box-shadow:0 16px 40px #0007;
+}
+.device-picker::backdrop { background:#0006; }
+.picker-heading { display:flex; align-items:center; justify-content:space-between; padding-left:18px; color:#a8b6ca; font-size:13px; }
+.picker-heading button { min-height:44px; min-width:52px; color:#9cdefd; }
+.picker-heading button span { font-size:20px; }
+.device-picker .device-nav { flex-direction:column; gap:0; padding:0 6px 6px; overflow:visible; }
+.device-picker .device-nav button {
+  justify-content:flex-start; padding:6px 12px; border:0; border-radius:8px;
+  min-height:46px; white-space:normal; overflow-wrap:anywhere; text-align:left; font-size:15px;
+}
+.device-picker .device-nav small { flex:none; }
+.device-picker .checkmark { margin-left:auto; font-weight:bold; }
+@media (max-height:420px) {
+  .device-picker .device-nav button { min-height:40px; }
 }
 </style>

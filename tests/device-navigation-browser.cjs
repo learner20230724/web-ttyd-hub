@@ -29,6 +29,7 @@ const ui = process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../server/public'
 const offline = new Set();
 const requests = [], sockets = [], writes = [], leaks = [];
 let legacy = false;
+let showCounts = false;
 app.get(mount + '/api/devices', (_, res) => legacy ? res.sendStatus(404) : res.json({ devices }));
 app.get(mount + '/devices/:id/', (_, res) => res.sendFile(path.resolve(ui, 'index.html')));
 app.use(mount || '/', express.static(ui));
@@ -52,7 +53,11 @@ for (const { id } of devices) {
     if (offline.has(id)) return res.status(503).json({ error: '模拟设备暂时离线' });
     next();
   });
-  router.get('/api/sessions', (_, res) => res.json({ build: 'old-runtime', sessions: [session] }));
+  router.get('/api/sessions', (_, res) => res.json({ build: 'old-runtime', sessions: showCounts ? [
+    session,
+    { ...session, name: 'worker', activity: { ...session.activity, busy: true, phase: 'working' } },
+    { ...session, name: 'unread', activity: { ...session.activity, phase: 'completed', completed: 'sample' } }
+  ] : [session] }));
   router.get('/api/sessions/shells', (_, res) => res.json({
     platform: id === 'b' ? 'win32' : 'linux', shells: [{ id: 'codex', name: 'Codex' }]
   }));
@@ -120,11 +125,33 @@ async function check(browser, mobile) {
   const file = id => page.locator('.draft-file').filter({ hasText: filename(id) });
   const note = id => ({ a: '把北坡的地点标在图上', b: '再加一列调查时间', cloud: '列出需要复查的样本' })[id];
   const reason = page.locator('.device-offline');
-  const choose = async id => {
-    await Promise.all([page.waitForURL(address(id)), activate(control(id))]);
+  const trigger = page.locator('.device-trigger:visible');
+  const picker = page.getByRole('dialog', { name: '切换设备' });
+  const open = async () => {
+    await trigger.tap();
+    await picker.waitFor();
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+  };
+  async function checkSelected(id) {
+    if (mobile) {
+      await trigger.waitFor();
+      assert.equal((await trigger.locator('span').textContent()).trim(), devices.find(d => d.id === id).label);
+      await open();
+      await control(id).locator('.checkmark').waitFor();
+    }
     await control(id).waitFor();
     assert.equal(await control(id).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('.device-nav [data-device]').count(), devices.length);
     assert(await widthOK(), 'navigation overflows the page');
+    if (mobile) {
+      await activate(control(id));
+      await picker.waitFor({ state: 'hidden' });
+    }
+  }
+  const choose = async id => {
+    if (mobile) await open();
+    await Promise.all([page.waitForURL(address(id)), activate(control(id))]);
+    await checkSelected(id);
   };
   async function checkView(id) {
     await draft.waitFor();
@@ -157,28 +184,51 @@ async function check(browser, mobile) {
     await file(id).waitFor();
     assert.equal(await page.locator('.draft-file').count(), 1);
   }
+  showCounts = mobile && !legacy;
   await page.goto(address('cloud'));
   await draft.waitFor();
   if (legacy) {
     assert.equal(await page.locator('.device-nav').count(), 0);
+    assert.equal(await trigger.count(), 0);
     await page.close();
     return;
   }
-  await control('cloud').waitFor();
-  assert.equal(await control('cloud').getAttribute('aria-pressed'), 'true');
-  assert.equal(await page.locator('.device-nav [data-device]').count(), devices.length);
+  await checkSelected('cloud');
   if (mobile) {
-    for (const width of [320, 412, 360]) {
-      await page.setViewportSize({ width, height: 755 });
+    const area = page.locator('.main-area');
+    await page.locator('.working-shortcut').waitFor();
+    await page.locator('.unread-shortcut').waitFor();
+    for (const [width, height] of [[320, 590], [412, 885], [800, 360], [360, 755]]) {
+      await page.setViewportSize({ width, height });
+      const before = await area.boundingBox();
+      assert.equal(before.y, 56);
+      assert.equal(before.height, height - 56);
+      assert(await page.locator('.toolbar button').evaluateAll(items => items.every(item => {
+        const r = item.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= 56 && r.width >= 24 &&
+          item.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      })), 'toolbar controls must stay clickable at ' + width);
+      assert(await trigger.locator('span').evaluate(el => el.scrollWidth <= el.clientWidth), 'short device name clipped');
+      await open();
+      assert.deepEqual(await area.boundingBox(), before);
       assert(await page.locator('[data-device]').evaluateAll(items => items.every(item => {
         const rect = item.getBoundingClientRect();
         return rect.left >= 0 && rect.right <= innerWidth && rect.height >= 40 &&
+          item.scrollWidth <= item.clientWidth &&
           item.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
       })), 'each device must be directly tappable at ' + width);
+      await page.touchscreen.tap(width - 4, height - 4);
+      await picker.waitFor({ state: 'hidden' });
+      assert.deepEqual(await area.boundingBox(), before);
     }
+    await open();
+  } else {
+    assert.equal(await trigger.count(), 0);
   }
   const skip = page.getByRole('button', { name: '跳过', exact: true });
   if (await skip.isVisible()) await activate(skip);
+  if (mobile) await picker.waitFor({ state: 'hidden' });
+  showCounts = false;
   await addDraft('cloud');
   await choose('c');
   await page.locator('[data-session-id="demo"]').waitFor();
@@ -190,6 +240,16 @@ async function check(browser, mobile) {
   await activate(full);
   await page.waitForFunction(() => document.querySelector('.terminal-host')?.terminal?.options.disableStdin === false);
   assert(sockets.some(s => s.id === 'a' && s.url === '/ws/terminal/demo'));
+  if (mobile) {
+    await open();
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.terminal-host').count(), 1);
+    await open();
+    await page.evaluate(() => document.querySelector('[data-action=close-history]').click());
+    await picker.waitFor({ state: 'hidden' });
+    await page.locator('[data-action=close-history]').waitFor({ state: 'detached' });
+  }
   await activate(answer);
   await restored('a');
   await choose('b');
@@ -200,6 +260,11 @@ async function check(browser, mobile) {
     await page.locator('.mobile-reading').evaluate(el => { el.scrollTop = el.scrollHeight; });
     await page.screenshot({ path: path.join(process.env.HUB_DEVICE_PREVIEWS, mobile ? 'mobile.png' : 'desktop.png'),
       animations: 'disabled' });
+    if (mobile) {
+      await open();
+      await page.screenshot({ path: path.join(process.env.HUB_DEVICE_PREVIEWS, 'mobile-picker.png'), animations: 'disabled' });
+      await picker.getByRole('button', { name: '关闭设备列表' }).tap();
+    }
     await page.setViewportSize(mobile ? { width: 360, height: 755 } : { width: 1366, height: 820 });
   }
   await activate(full);
@@ -214,8 +279,15 @@ async function check(browser, mobile) {
   await choose('a');
   await reason.getByRole('button', { name: '重新检查' }).waitFor();
   assert(!(await draft.isVisible()));
+  await reason.locator(':scope > span').click();
   await page.keyboard.type('never-send');
   await page.keyboard.press('Enter');
+  if (mobile) {
+    await choose('cloud');
+    await restored('cloud');
+    await choose('a');
+    await reason.getByRole('button', { name: '重新检查' }).waitFor();
+  }
   offline.delete('a');
   await reason.waitFor({ state: 'hidden', timeout: 9500 });
   await restored('a');
@@ -244,6 +316,7 @@ async function checkDiscovery(browser) {
   const home = origin + mount + '/';
   const draft = page.getByLabel('消息输入', { exact: true });
   const list = page.getByRole('navigation', { name: '终端设备' });
+  const trigger = page.locator('.device-trigger:visible');
   const retry = page.getByRole('button', { name: '重新检查' });
   const secure = 'https://hub.example.test/';
   let calls = 0, reply;
@@ -308,7 +381,9 @@ async function checkDiscovery(browser) {
   await visibility(true);
   await page.getByText('设备列表暂时不可用', { exact: true }).waitFor();
   reply = { json: { devices } };
-  await list.waitFor({ timeout: 9000 });
+  await trigger.waitFor({ timeout: 9000 });
+  await trigger.tap();
+  await list.waitFor();
   assert.equal(calls, before + 3, 'automatic recovery without sending or reloading');
   assert.equal(entryChecks, checked, 'no repeated HTML checks during reconciliation');
   assert.equal(await page.getByRole('button', { name: '更新', exact: true }).count(), 0);
@@ -335,6 +410,8 @@ async function checkDiscovery(browser) {
     window.dispatchEvent(new Event('online'));
     window.dispatchEvent(new CustomEvent('hub:visibility', { detail: { visible: true } }));
   });
+  await page.locator('.toolbar .device-trigger').waitFor();
+  await trigger.tap();
   await list.waitFor();
   await page.locator('[data-device="a"][aria-pressed=true]').waitFor();
   assert.equal(calls, prior + 1);
@@ -356,8 +433,12 @@ async function checkDiscovery(browser) {
   await page.goto(home);
   await page.getByRole('button', { name: '更新', exact: true }).waitFor();
   await page.getByText('设备列表读取超时').waitFor();
+  const longLabel = '便携实验室的移动设备与数据分析工作站（备用电脑）';
+  reply = { json: { devices: [{ ...devices[0], label: longLabel }, ...devices.slice(1)] } };
   await retry.tap();
+  await trigger.tap();
   await list.waitFor();
+  assert(await list.getByText(longLabel).evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
   await page.evaluate(() => window.late({ devices: [] }));
   assert.equal(await list.locator('button').count(), devices.length);
   assert.equal(await draft.inputValue(), '尚未发送');
