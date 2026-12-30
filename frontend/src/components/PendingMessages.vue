@@ -9,7 +9,7 @@ const emit = defineEmits(['loaded', 'dismiss'])
     <div class="pending-text">{{ item.text }}</div>
     <MessageImages v-if="item.images?.length" :images="item.images" :session-name="session.name" :generation="session.createdAt" @loaded="emit('loaded')" />
     <div class="pending-status">
-      <span>{{ item.status === 'sending' ? '发送中…' : item.status === 'delivered' ? (item.codex ? '已送达终端 · 等待 Codex 确认接收' : '已发送到终端') : item.error || '发送结果未确认，请查看全文模式后再决定是否重发' }}</span>
+      <span>{{ item.status === 'sending' ? '发送中…' : item.status === 'delivered' ? (item.codex ? '已送达终端 · 等待 Codex 确认接收' : '已发送到终端') : item.error || '发送结果未确认，请先核对终端内容再决定是否重发' }}</span>
       <button v-if="item.status !== 'sending'" type="button" aria-label="关闭发送提示" @click="emit('dismiss', item.id)">×</button>
     </div>
   </article>

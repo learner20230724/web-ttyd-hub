@@ -1,3 +1,4 @@
+const readTerminalRecords = require('./read-terminal-records.cjs');
 // Exercise real durable caches across new page processes, with synthetic data.
 // The offline interval blocks both status transports; static assets stay served
 // so this specifically tests metadata/content reuse instead of browser HTTP cache.
@@ -54,8 +55,8 @@ const SessionSync = require('../server/services/session-sync');
     assert.equal(fullRequests, 0, 'Answer readers must not silently download full terminal logs');
     assert.equal(answerRequests, settledAnswers, 'Completed sessions do not repeat a history request every 1.2 seconds');
     console.log('PASS answer-only opening never downloads unseen full logs, completed histories stop rapid polling');
-    await page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-    await page.locator('.history-search').tap();
+    await page.getByRole('button', { name: '实时终端', exact: true }).tap();
+    await readTerminalRecords(page);
     await page.getByText(/EXECUTION_LOG_ONLY_IN_FULL/).waitFor({ timeout: 1500 });
     assert.equal(fullRequests, 1, 'First opening full view fetches it once');
     await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
@@ -68,8 +69,8 @@ const SessionSync = require('../server/services/session-sync');
     await page.locator('.mobile-session-header').getByText(/待同步/).waitFor({ timeout: 1500 });
     assert.equal(await page.locator('.composer .send').isDisabled(), true, 'Cached names cannot accept inputs before the server confirms their generation');
     assert.deepEqual({ answer: answerRequests, full: fullRequests }, beforeOffline, 'Cold cache rendering does not request histories before generation validation');
-    await page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-    await page.locator('.history-search').tap();
+    await page.getByRole('button', { name: '实时终端', exact: true }).tap();
+    await readTerminalRecords(page);
     await page.getByText(/EXECUTION_LOG_ONLY_IN_FULL/).waitFor({ timeout: 1500 });
     assert.deepEqual({ answer: answerRequests, full: fullRequests }, beforeOffline, 'Both cached views remain available without status or history transport');
     assert.equal(inputs, 0);

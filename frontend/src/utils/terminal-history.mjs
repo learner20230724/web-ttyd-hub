@@ -1,59 +1,3 @@
-// Keep the xterm rows as the source of truth. Index characters, not UTF-16
-// offsets as columns: CJK, emoji and combining marks occupy different widths.
-export function terminalPage(term) {
-  const buffer = term?.buffer.active
-  if (!buffer) return null
-  const rows = [], parts = []
-  // While an alternate screen is active its saved normal buffer still
-  // belongs to this terminal. Report its matches without changing TUI mode.
-  if (buffer.type === 'alternate') {
-    const normal = term.buffer.normal
-    for (let n = 0; n < normal.length; n++) {
-      const line = normal.getLine(n)
-      if (!line) continue
-      if (n && !line.isWrapped) parts.push('\n')
-      parts.push(line.translateToString(true))
-    }
-    parts.push('\n')
-  }
-  let length = parts.reduce((total, part) => total + part.length, 0)
-  for (let n = 0; n < buffer.length; n++) {
-    const line = buffer.getLine(n)
-    if (!line) continue
-    if (n && !line.isWrapped) { parts.push('\n'); length++ }
-    const text = line.translateToString(true)
-    rows.push({ start: length, n, text })
-    length += text.length
-    parts.push(text)
-  }
-  function cell(at) {
-    const row = rows.findLast(r => r.start <= at)
-    const line = row && buffer.getLine(row.n)
-    if (!line || line.translateToString(true) !== row.text) return null
-    let offset = row.start, x = 0
-    while (offset < at && x < term.cols) {
-      const c = line.getCell(x)
-      offset += c.getChars().length || 1
-      x += c.getWidth() || 1
-    }
-    return row.n * term.cols + x
-  }
-  return {
-    start: -1, text: parts.join(''),
-    reveal(offset, size) {
-      if (term.buffer.active !== buffer) return false
-      const begin = cell(offset), end = cell(offset + size)
-      if (begin === null || end === null || end <= begin) return false
-      const row = Math.floor(begin / term.cols)
-      if (row < buffer.viewportY || row >= buffer.viewportY + term.rows) {
-        term.scrollToLine(Math.max(0, row - Math.floor(term.rows / 2)))
-      }
-      term.select(begin % term.cols, row, end - begin)
-      return true
-    }
-  }
-}
-
 // Capture before xterm's mouse protocol can turn a local gesture into remote
 // wheel/arrow reports. Keep fractional trackpad and touchscreen travel.
 export function localScroll(element, term, enabled, scroll) {
@@ -107,7 +51,7 @@ export function localScroll(element, term, enabled, scroll) {
   for (const [type, handler] of Object.entries(handlers)) element.addEventListener(type, handler, { capture:true, passive:false })
   function dispose() {
     cancel()
-    for (const [type, handler] of Object.entries(handlers)) element.removeEventListener(type, handler, true)
+    for (const [type, handler] of Object.entries(handlers)) element.removeEventListener(type, handler, { capture:true })
   }
   return { cancel, dispose }
 }

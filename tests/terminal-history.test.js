@@ -1,29 +1,28 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Terminal } = require('@xterm/headless');
 
-test('terminal search joins wrapped rows and locates wide cells without leaving the active screen', async () => {
-  const { terminalPage } = await import('../frontend/src/utils/terminal-history.mjs');
-  const term = new Terminal({ cols: 10, rows: 3, allowProposedApi: true });
-  let selection;
-  term.select = (...args) => { selection = args; };
-  const write = data => new Promise(resolve => term.write(data, resolve));
-  try {
-    await write('中文abcdefghi');
-    let page = terminalPage(term);
-    assert(page.text.includes('中文abcdefghi'));
-    assert(page.reveal(page.text.indexOf('文abc'), 4));
-    assert.deepEqual(selection, [2, 0, 5]);
-    assert(page.reveal(page.text.indexOf('efgh'), 4));
-    assert.deepEqual(selection, [8, 0, 4]);
-    await write('\x1b[?1049h\x1b[H/model');
-    page = terminalPage(term);
-    assert(page.text.includes('中文abcdefghi'));
-    assert.equal(page.reveal(page.text.indexOf('中文'), 2), false);
-    assert(page.reveal(page.text.indexOf('/model'), 6));
-    assert.deepEqual(selection, [0, 0, 6]);
-    assert.equal(term.buffer.active.type, 'alternate');
-    await write('\x1b[H/status');
-    assert.equal(page.reveal(page.text.indexOf('/model'), 6), false, 'a rewritten row must not highlight unrelated text');
-  } finally { term.dispose(); }
+test('local scrolling preserves fractional pixels, line and page units and leaves zoom and remote wheels alone', async t => {
+  const { localScroll } = await import('../frontend/src/utils/terminal-history.mjs');
+  const target = new EventTarget();
+  target.clientHeight = 600;
+  const deltas = [];
+  let local = true;
+  global.cancelAnimationFrame = () => {};
+  t.after(() => { delete global.cancelAnimationFrame; });
+  const binding = localScroll(target, { rows: 30 }, () => local, delta => deltas.push(delta));
+  const wheel = (deltaY, deltaMode, ctrlKey = false) => {
+    const event = Object.assign(new Event('wheel', { cancelable: true }), { deltaY, deltaMode, ctrlKey });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert(wheel(-.25, 0));
+  assert(wheel(2, 1));
+  assert(wheel(-1, 2));
+  assert(!wheel(1, 0, true));
+  local = false;
+  assert(!wheel(-40, 0));
+  binding.dispose();
+  local = true;
+  assert(!wheel(-40, 0));
+  assert.deepEqual(deltas, [-.25, 40, -600]);
 });

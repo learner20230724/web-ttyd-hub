@@ -80,7 +80,7 @@ async function paste(input) {
       await page.locator('.session-card').click();
       const input = page.getByLabel('消息输入',{exact:true}), full = page.locator('.reading-views button').last();
       const answer = page.locator('.reading-views button').first(), host = page.locator('.terminal-host');
-      const switchAway = async () => { await full.click(); await host.waitFor(); await page.locator('.terminal-choice').click(); };
+      const switchAway = async () => { await full.click(); await host.waitFor(); };
       const text = '请核对这张截图';
       await input.fill(text);
       hold = mobile ? 'attach' : 'upload';
@@ -179,19 +179,7 @@ async function paste(input) {
       assert.equal(frames.length, count, 'The entire wheel or swipe, including the boundary, stays local');
       assert(await host.evaluate(el => el.terminal === window.originalTerminal &&
         el.terminal.buffer.active.viewportY === el.terminal.buffer.active.baseY));
-      await page.keyboard.press('Control+f');
-      await page.getByRole('button',{name:'搜索引导'}).click();
-      await page.locator('input.target').waitFor();
-      await page.getByRole('button',{name:'退出引导'}).click();
-      await page.getByRole('button',{name:'搜索引导'}).click();
-      await page.getByLabel('搜索全文').fill('核对标记');
-      await page.locator('.target[aria-label="上一个匹配"]').click();
-      await page.locator('details[open] mark').waitFor();
-      await page.getByLabel('搜索全文').fill('核对标记 4');
-      await page.locator('details[open] mark').waitFor();
-      assert.equal(await page.locator('details[open]').count(), 1);
-      await page.locator('.target[aria-label="回到终端"]').click();
-      assert.equal(await page.locator('.guide').count(), 0);
+      assert.equal(await page.locator('.history-search,.find,[aria-label="搜索全文"]').count(), 0);
       await page.keyboard.type('/mod');
       await page.keyboard.press('Tab');
       await page.waitForTimeout(100);
@@ -218,7 +206,7 @@ async function paste(input) {
       await page.getByText('新的独立对话').waitFor();
       assert.equal(await page.locator('.pending-message,.mobile-image-drafts .attachment').count(), 0);
       assert.deepEqual(errors, []);
-      console.log('PASS', mobile ? 'touch, empty scrollback' : 'desktop, normal scrollback', 'image, pending prompt, single receipt, 36 px across boundary, no search popup, tool groups, search and Tab');
+      console.log('PASS', mobile ? 'touch, empty scrollback' : 'desktop, normal scrollback', 'image, pending prompt, single receipt, 36 px across boundary, no search popup, tool groups and Tab');
       await page.close();
     }
   } finally { await browser.close(); term.close(); wss.close(); server.closeAllConnections(); server.close(); }

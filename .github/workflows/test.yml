@@ -43,6 +43,10 @@ jobs:
       - if: runner.os == 'Linux'
         run: node tests/images-codex-integration.cjs --inline
       - if: runner.os == 'Linux'
+        run: node tests/images-codex-integration.cjs --wheel
+      - if: runner.os == 'Linux'
+        run: node tests/terminal-cjk-spacing-browser.cjs --chromium
+      - if: runner.os == 'Linux'
         run: node tests/images-codex-integration.cjs --files
       - if: runner.os == 'Linux'
         run: node tests/desktop-viewport-paste-browser.cjs

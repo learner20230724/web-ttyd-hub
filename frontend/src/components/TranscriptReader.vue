@@ -7,9 +7,9 @@ import { untilAbort } from '../utils/request-deadline.mjs'
 import { transcriptKey, transcriptGroups, pageGroup, loadTranscript, loadGroup, storeTranscript } from '../utils/transcript-cache.mjs'
 import { pageHidden } from '../utils/page-visibility.mjs'
 
-const props = defineProps({ session: { type: Object, required: true }, archival: Boolean, joined: Boolean, terminal: Object, active: { type: Boolean, default: true },
+const props = defineProps({ session: { type: Object, required: true }, archival: Boolean, joined: Boolean, terminal: Boolean, active: { type: Boolean, default: true },
   online: { type: Boolean, default: true }, positions: Map })
-const emit = defineEmits(['read', 'close', 'live-match'])
+const emit = defineEmits(['read', 'close'])
 // The parent keys this component by thread. Disk state and responses belong to that mount alone.
 const key = transcriptKey(props.session)
 const pane = ref(null), head = shallowRef(null), pages = shallowRef([]), backfill = shallowRef(null)
@@ -18,7 +18,7 @@ const follow = ref(true), section = ref(null)
 let stopped = false, revision = 0, reading, controller, olderController, retryTimer
 let storageQueue = Promise.resolve()
 const saved = props.positions?.get(key)
-// Appends and replacement snapshots continue to sync for search. During a
+// Appends and replacement snapshots continue to sync. During a
 // scroll, keep the same end of the document against the captured xterm rows.
 const joinedPages = shallowRef(null)
 const documentPages = computed(() => joinedPages.value || pages.value)
@@ -28,16 +28,6 @@ const groupIndex = computed(() => section.value === null ? groups.value.length -
 const visible = computed(() => groups.value.length ? documentPages.value.filter(p => pageGroup(p) === groups.value[groupIndex.value]) : documentPages.value)
 const query = ref(''), field = ref(null), total = ref(0), index = ref(0), searching = ref(false)
 const match = shallowRef(null), incomplete = ref(false)
-const onTerminal = computed(() => Boolean(match.value?.revealed))
-const guiding = ref(false)
-const guideText = computed(() => {
-  if (!query.value) return '输入一段记得的文字，折叠的工具结果也能找到。'
-  if (searching.value) return '正在查找…'
-  if (!total.value) return '换一个短词，或等更早的记录加载完。'
-  return total.value > 1 ? '点箭头切换匹配处。看完点「回到终端」继续输入。'
-    : '已定位。点「回到终端」继续输入。'
-})
-watch(onTerminal, value => emit('live-match', value))
 const hasPages = computed(() => pages.value.length > 0)
 let results = [], sequence = 0, debounce
 async function locate(number, token = ++sequence) {
@@ -55,11 +45,6 @@ async function locate(number, token = ++sequence) {
   if (!text) { incomplete.value = true; return }
   const offset = findMatches(text, searchPattern(query.value), index.value - base)
   if (offset < 0) return
-  if (page.start === -1) {
-    match.value = { start: -1, offset, revealed: page.reveal(offset, query.value.length), prefix: text.slice(Math.max(0, offset - 55), offset),
-      hit: text.slice(offset, offset + query.value.length), suffix: text.slice(offset + query.value.length, offset + query.value.length + 55) }
-    return
-  }
   follow.value = false
   if (groups.value.length) section.value = pageGroup(page)
   match.value = { start: page.start, offset, length: query.value.length }
@@ -68,9 +53,7 @@ async function search(token, previous) {
   const pattern = searchPattern(query.value)
   const rows = []
   let count = 0, loaded, group, selected
-  const live = props.terminal?.page()
-  const sources = live?.text ? [...pages.value, live] : pages.value
-  for (const page of sources) {
+  for (const page of pages.value) {
     if (page.text === undefined && group !== pageGroup(page)) {
       group = pageGroup(page)
       loaded = new Map((await loadGroup(key, head.value.source, group)).map(p => [p.start, p.text]))
@@ -92,49 +75,42 @@ async function search(token, previous) {
   else if (count) await locate(count - 1, token)
   else match.value = null
 }
-watch([query, pages, () => props.terminal], ([value], [old]) => {
+if (!props.terminal) watch([query, pages], ([value], [old]) => {
   clearTimeout(debounce)
   const token = ++sequence
-  if (old !== value || match.value?.start === -1) match.value = null
+  if (old !== value) match.value = null
   results = []; total.value = 0; incomplete.value = false
   searching.value = Boolean(value)
   if (value) debounce = setTimeout(() => search(token, match.value), 140)
 })
 function shortcut(e) {
-  if (props.terminal || pane.value?.closest('[inert]') || e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey ||
+  if (pane.value?.closest('[inert]') || e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.altKey ||
       (!props.archival && document.querySelector('.modal-overlay'))) return
   e.preventDefault()
   field.value?.focus()
   field.value?.select()
 }
-window.addEventListener('keydown', shortcut)
+if (!props.terminal) window.addEventListener('keydown', shortcut)
 const screen = shallowRef(null)
 function join(seam) {
   section.value = null
   screen.value = seam
-  joinedPages.value = pages.value
+  joinedPages.value = pages.value.length ? pages.value : null
   if (props.session.activity?.contentRevision !== head.value?.contentRevision) void refresh()
 }
 watch(() => props.joined, joined => {
   if (!joined) joinedPages.value = screen.value = null
 })
-async function open(find) {
+async function open() {
   await nextTick()
   if (stopped || !props.active) return
-  if (find) { field.value?.focus(); field.value?.select() }
-  else pane.value?.focus({ preventScroll: true })
+  pane.value?.focus({ preventScroll: true })
   if (pane.value) pane.value.scrollTop = follow.value ? pane.value.scrollHeight : props.positions?.get(key)?.top || 0
   const activity = props.session.activity
   if (!verified.value || activity?.busy || activity?.contentRevision && head.value?.contentRevision !== activity.contentRevision) void refresh()
 }
-function close() {
-  remember()
-  guiding.value = false
-  query.value = ''
-  match.value = null
-}
 function continueToTerminal(event) {
-  if (props.terminal && !query.value && event.deltaY > 0 && latest()) {
+  if (props.terminal && event.deltaY > 0 && latest()) {
     event.preventDefault()
     emit('close')
   }
@@ -318,7 +294,7 @@ watch(() => props.online, online => {
   else { controller?.abort(); olderController?.abort(); verified.value = false }
 })
 // The terminal owns live output. Sync the saved text on completion and on
-// opening search, without polling or rendering another copy of the screen.
+// reconnect without polling or rendering another copy of the screen.
 watch(() => props.session.activity?.completed, () => { if (props.terminal) void refresh(true) })
 watch(() => props.session.activity?.contentRevision, () => { if (props.terminal && props.active) void refresh() })
 function resume() { if ((props.archival || props.terminal) && !pageHidden()) void refresh() }
@@ -330,30 +306,23 @@ onBeforeUnmount(() => {
   remember(); stopped = true; revision++; controller?.abort(); olderController?.abort(); clearTimeout(retryTimer)
   window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume)
 })
-defineExpose({ refresh, join, bottom, hasRead, head, open, close, hasPages })
+defineExpose({ refresh, join, bottom, hasRead, head, open, close: remember, hasPages, notice })
 </script>
 
 <template>
   <template v-if="active">
-  <div v-if="!joined" class="find">
-    <input ref="field" type="search" aria-label="搜索全文" placeholder="搜索全文" v-model="query" :class="{ target: guiding && !total }"
+  <div v-if="!terminal" class="find">
+    <input ref="field" type="search" aria-label="搜索全文" placeholder="搜索全文" v-model="query"
       @keydown.enter.prevent="!$event.isComposing && locate(index + ($event.shiftKey ? -1 : 1))"
       @keydown.esc.stop.prevent="query = ''" />
     <template v-if="query">
       <button type="button" aria-label="清空搜索" @click="query = ''">×</button>
       <span aria-live="polite">{{ searching ? '搜索中…' : total ? (index+1) + '/' + total : '无匹配' }}{{ incomplete || head?.before ? ' · 部分记录' : '' }}</span>
-      <button type="button" aria-label="上一个匹配" :class="{ target: guiding && total > 1 }" :disabled="!total" @click="locate(index-1)">↑</button>
-      <button type="button" aria-label="下一个匹配" :class="{ target: guiding && total > 1 }" :disabled="!total" @click="locate(index+1)">↓</button>
+      <button type="button" aria-label="上一个匹配" :disabled="!total" @click="locate(index-1)">↑</button>
+      <button type="button" aria-label="下一个匹配" :disabled="!total" @click="locate(index+1)">↓</button>
     </template>
-    <button v-else-if="terminal && !guiding" type="button" @click="guiding = true; field?.focus()">搜索引导</button>
-    <button v-if="terminal" type="button" aria-label="回到终端" :class="{ target: guiding && total === 1 }" @click="emit('close')">回到终端</button>
   </div>
-  <div v-if="guiding && !joined" class="find guide">
-    <span role="status">{{ guideText }}</span>
-    <button type="button" @click="guiding = false; field?.focus()">退出引导</button>
-  </div>
-  <template v-if="!onTerminal">
-  <div class="live-hit" v-if="match?.start === -1">终端 · {{ match.prefix }}<mark>{{ match.hit }}</mark>{{ match.suffix }}</div>
+  <button v-else-if="!joined" type="button" class="return-terminal" @click="emit('close')">回到终端</button>
   <div v-if="groups.length > 1" class="sections">
     <button type="button" :disabled="groupIndex === 0" @click="turn(groupIndex - 1)">上一段</button>
     <span>{{ groupIndex + 1 }} / {{ groups.length }}</span>
@@ -370,19 +339,15 @@ defineExpose({ refresh, join, bottom, hasRead, head, open, close, hasPages })
   <button v-if="!joined && !follow" class="latest" type="button" @click="bottom">↓ 回到最新</button>
   <p v-if="notice || cacheFailed" class="hint" role="status">{{ notice || '浏览器未能保存本地副本，当前页仍可阅读。' }}</p>
   </template>
-  </template>
 </template>
 
 <style scoped>
-.live-hit { font:14px/1.3 monospace; padding:6px 10px; background:#151e2b; color:white; overflow-wrap:anywhere; }
 .find { display:flex; align-items:center; gap:6px; background:#0b1019; padding:4px 10px; font-size:13px; color:#a8bfd8; }
 .find input { flex:1; min-width:0; border:none; outline-offset:1px; background:transparent; color:white; font:inherit; padding:7px 3px; }
 .find button { min-height:32px; max-width:48%; overflow:hidden; text-overflow:ellipsis; padding:6px 9px; font:inherit; color:#c6ddf5; background:#1c2b3f; border-radius:5px; border:0; cursor:pointer; white-space:nowrap; }
 .find input::-webkit-search-cancel-button { display:none }
 .find button:disabled { opacity:.5 }
-.find .target { outline:2px solid #7dd3fc; }
-.guide { color:#dceefa; justify-content:space-between; }
-.guide button { flex:none; }
+.return-terminal { color:#9ad7ff; border:0; background:#101924; min-height:36px; cursor:pointer; }
 .transcript.mobile-reading { flex:1; min-width:0; min-height:0; background:black; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; padding:8px 18px 4px 8px; touch-action:pan-x pan-y pinch-zoom; font:var(--reading-size, 15px)/1.13333333 Menlo, Monaco, Consolas, "Liberation Mono", monospace; text-spacing-trim:space-all; text-autospace:no-autospace; font-feature-settings:"chws" 0, "halt" 0; }
 .transcript.mobile-reading.joined { flex:none; overflow:visible; display:flow-root; padding-bottom:0; }
 .transcript.mobile-reading.joined:has(.sheet:empty) { padding:0; }

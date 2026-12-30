@@ -5,7 +5,6 @@ import { Terminal } from '@xterm/xterm';
 import { ImageAddon } from '@xterm/addon-image';
 import TranscriptReader from './TranscriptReader.vue';
 import { transcriptKey } from '../utils/transcript-cache.mjs';
-import { terminalPage } from '../utils/terminal-history.mjs';
 import { useScrollback } from '../utils/terminal-scrollback.mjs';
 import FilePicker from './FilePicker.vue';
 import ImageAttachments from './ImageAttachments.vue';
@@ -19,7 +18,7 @@ import { pageOwnsPaste } from '../utils/page-paste.mjs';
 import { loadContent, peekContent, saveContent } from '../utils/session-content.mjs';
 import { terminalCache, validSnapshot, applyTerminalDelta, encodeTerminalBytes, decodeTerminalBytes } from '../utils/terminal-cache.mjs';
 
-const props = defineProps({ full: Boolean, mobile: Boolean, positions: Map, visible: Boolean, fontSize: Number })
+const props = defineProps({ mobile: Boolean, positions: Map, visible: Boolean, fontSize: Number })
 const store = useSessionStore();
 const emit = defineEmits(['create', 'compose-files', 'ready', 'offline']);
 const currentSession = computed(() => store.sessions.find(s => s.name === store.current));
@@ -31,10 +30,16 @@ const windowsSrc = computed(() => store.platform === 'win32' && runningName.valu
   ? hubUrl(`/terminal/${encodeURIComponent(runningName.value)}`) : null);
 const host = ref(null);
 const windowsFrame = ref(null);
-const history = ref(null), browsing = ref(false), liveMatch = ref(false);
+const history = ref(null), browsing = ref(false);
 const terminal = () => host.value?.terminal || windowsFrame.value?.contentWindow?.term;
-const source = { page: () => terminalPage(terminal()) };
-const local = () => props.full && !browsing.value;
+const isCodex = computed(() => currentSession.value?.shell === 'codex' || currentSession.value?.activity?.detected || Boolean(currentSession.value?.codexThreadId));
+// Keep the wheel with Codex when an alternate screen has no local history.
+// Once a local gesture begins, even its last step stays local.
+function local() {
+  const buffer = terminal()?.buffer.active;
+  return isCodex.value && !browsing.value &&
+    (joined.value || buffer?.type === 'normal' || history.value?.hasPages);
+}
 const keys = [
   ['Esc', '\x1b'], ['Tab', '\t'], ['←', 'D'], ['↑', 'A'], ['↓', 'B'], ['→', 'C'],
   ['⇧←', '\x1b[1;2D'], ['^C', '\x03'], ['回车', '\r']
@@ -53,7 +58,7 @@ function focus() {
   }
   if (browsing.value) {
     history.value?.close();
-    browsing.value = liveMatch.value = false;
+    browsing.value = false;
     terminal()?.clearSelection();
     terminal()?.scrollToBottom();
     // Vue removes inert from the terminal on its next DOM update.
@@ -63,26 +68,23 @@ function focus() {
   terminal()?.focus();
   store.markRead();
 }
-function openHistory(find = true) {
-  if (!props.full || !history.value) return;
+function showSavedWhenOffline() {
+  if (!isCodex.value || !history.value) return;
   if (joined.value) leaveHistory();
   browsing.value = true;
   terminal()?.blur();
-  history.value.open(find);
+  history.value.open();
 }
 const stage = ref(null)
 const { records, joined, showRecords, snapshot, y, height, visible: lines, leave: leaveHistory, bind: bindScroll, keepSummary } =
   useScrollback(stage, history, local, () => store.markRead())
 function shortcut(event) {
-  if (!props.full || !props.visible || document.querySelector('.modal-overlay') || event.isComposing) return;
-  if (event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey) && !event.altKey) {
-    event.preventDefault(); event.stopImmediatePropagation(); openHistory();
-  } else if ((browsing.value || joined.value) && event.key === 'Escape') {
+  if (!props.visible || event.isComposing || event.key !== 'Escape' || document.querySelector('.modal-overlay')) return;
+  if (browsing.value || joined.value) {
     event.preventDefault(); event.stopImmediatePropagation(); focus();
   }
 }
 window.addEventListener('keydown', shortcut, true);
-watch(() => props.full, focus, { flush: 'post' });
 watch(() => props.fontSize, size => {
   const term = terminal();
   if (term) {
@@ -92,13 +94,12 @@ watch(() => props.fontSize, size => {
   }
 });
 watch(() => props.visible, visible => { if (visible && !browsing.value) store.markRead(); });
-watch([runningName, () => currentSession.value?.createdAt], () => { leaveHistory(); browsing.value = liveMatch.value = false; });
+watch([runningName, () => currentSession.value?.createdAt], () => { leaveHistory(); browsing.value = false; });
 watch(() => currentSession.value?.codexThreadId, (id, previous) => {
   if (previous && id !== previous && (browsing.value || joined.value)) focus();
 });
 defineExpose({ focus });
 const imagePicker = ref(null), attachments = ref([]), imageUploading = ref(false), attaching = ref(false), imageError = ref('');
-const canAttach = computed(() => currentSession.value?.shell === 'codex' || currentSession.value?.activity?.detected || Boolean(currentSession.value?.codexThreadId));
 watch(() => draftKey(currentSession.value), () => { attachments.value = []; imageError.value = ''; imageUploading.value = false; });
 // Upload completion is the only intermediate step; paste/file selection already
 // expresses the intention to attach. Never auto-retry an uncertain terminal write.
@@ -128,6 +129,17 @@ let nativeReadGuard = () => false;
 const releaseReadGuard = store.setReadGuard(selected => store.platform === 'win32'
   ? false // An iframe load cannot prove which completion reached its renderer.
   : nativeReadGuard(selected));
+// xterm measures repeated glyphs before painting prose. Contextual CJK
+// punctuation spacing makes the two advances disagree. Set the same rules
+// on the renderer AND its measuring helpers, including inside Windows frames.
+const terminalFont = 'Menlo, Monaco, Consolas, "Liberation Mono", monospace';
+function prepareText(element) {
+  element.style.setProperty('text-spacing-trim', 'space-all');
+  element.style.setProperty('text-autospace', 'no-autospace');
+  element.style.fontFeatureSettings = '"chws" 0, "halt" 0';
+  element.style.fontKerning = 'none';
+  element.style.fontVariantLigatures = 'none';
+}
 let stopWindowsScroll;
 watch(windowsSrc, () => stopWindowsScroll?.());
 function windowsLoaded(event) {
@@ -135,6 +147,9 @@ function windowsLoaded(event) {
   const frame = event.currentTarget, identity = draftKey(currentSession.value);
   const term = frame.contentWindow?.term;
   if (term) {
+    prepareText(term.element);
+    // Changing the worker's initial font also invalidates its width cache.
+    term.options.fontFamily = terminalFont;
     term.options.fontSize = props.fontSize;
     frame.contentWindow.resize?.();
     frame.contentWindow.addEventListener('keydown', shortcut, true);
@@ -146,7 +161,7 @@ function windowsLoaded(event) {
     term.focus();
   }
   frame.contentDocument?.addEventListener('paste', event => {
-    if (frame.isConnected && canAttach.value && !store.cachedSnapshot && draftKey(currentSession.value) === identity) {
+    if (frame.isConnected && isCodex.value && !store.cachedSnapshot && draftKey(currentSession.value) === identity) {
       imagePicker.value?.paste(event);
     }
   }, true);
@@ -165,9 +180,10 @@ watch(nativeKey, async key => {
   await nextTick();
   if (version !== revision || !host.value) return;
   const element = host.value;
+  prepareText(element);
   const term = new Terminal({
     cursorBlink: false, fontSize: props.fontSize, scrollback: 20000,
-    fontFamily: 'Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    fontFamily: terminalFont,
     theme: { background: '#000000', foreground: '#ffffff' },
     scrollOnUserInput: true, smoothScrollDuration: 0, disableStdin: true,
     macOptionClickForcesSelection: true,
@@ -276,7 +292,7 @@ watch(nativeKey, async key => {
     wheelFrame = wheelSteps = wheelDirection = wheelDistance = 0;
   }
   function ownsWheel() {
-    return !props.full && ready && confirmedSession() && canAttach.value &&
+    return !local() && ready && confirmedSession() && isCodex.value &&
       term.buffer.active.type === 'alternate' && term.modes.mouseTrackingMode === 'none';
   }
   function flushWheel() {
@@ -328,7 +344,7 @@ watch(nativeKey, async key => {
   });
   const paste = event => {
     if (element.closest('[inert]') || browsing.value || !ready || !confirmedSession()) return;
-    if (canAttach.value && imagePicker.value?.paste(event)) { term.focus(); return; }
+    if (isCodex.value && imagePicker.value?.paste(event)) { term.focus(); return; }
     const text = event.clipboardData?.getData('text/plain');
     if (text === undefined) return;
     event.preventDefault(); event.stopImmediatePropagation();
@@ -336,7 +352,7 @@ watch(nativeKey, async key => {
     input('paste', text); term.focus();
   };
   const pasteFromPage = event => {
-    if (!element.contains(event.target) && canAttach.value && pageOwnsPaste(event)) paste(event);
+    if (!element.contains(event.target) && isCodex.value && pageOwnsPaste(event)) paste(event);
   };
   element.addEventListener('paste', paste, true);
   window.addEventListener('paste', pasteFromPage);
@@ -416,7 +432,7 @@ watch(nativeKey, async key => {
     } catch {
       emit('offline');
       connection.value = '终端连接不可用，正在重试…';
-      if (!attempt && !cacheState && props.full) openHistory(false);
+      if (!attempt && !cacheState) showSavedWhenOffline();
       timer = setTimeout(connect, Math.min(1000 * 2 ** attempt++, 15000));
       return;
     }
@@ -513,21 +529,20 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
 
 <template>
   <div class="terminal-area">
-    <div v-if="runningName && canAttach" :inert="browsing" class="terminal-images">
+    <div v-if="runningName && isCodex" :inert="browsing" class="terminal-images">
       <span class="session-name">{{ currentSession.displayName || runningName }}</span>
-      <button v-if="full" type="button" class="history-search" title="搜索终端和保存的记录 (Ctrl+F)" @click="openHistory()">搜索全文</button>
       <FilePicker :compact="mobile" :key="'files' + draftKey(currentSession)" :session="currentSession" :disabled="store.cachedSnapshot || attaching || imageUploading" @select="emit('compose-files', $event)" />
       <ImageAttachments :compact="mobile" ref="imagePicker" :key="draftKey(currentSession)" v-model="attachments" :session="currentSession" :paste-documents="pasteDocuments" :attach-uploaded="attachImages" :disabled="store.cachedSnapshot || attaching" @busy="imageUploading = $event" @error="imageError = $event" />
       <button v-if="attachments.length && imageError" type="button" :disabled="imageUploading || attaching" @click="attachImages">{{ attaching ? '加入中…' : '加入终端输入区' }}</button>
       <p v-if="imageError" role="alert">{{ imageError }}</p>
     </div>
     <div v-if="runningName" ref="stage" class="terminal-stage">
-      <div v-if="full && runningName" v-show="browsing || joined" class="history" :class="{ 'live-match': liveMatch, joined }"
+      <div v-if="isCodex && runningName" v-show="browsing || joined" class="history" :class="{ joined }"
         :style="{ '--reading-size': fontSize + 'px', height: joined ? height + 'px' : null }">
         <div class="paper" :style="joined ? { transform: 'translateY(' + y + 'px)' } : null">
           <div ref="records" class="records" @click.capture="keepSummary">
-            <TranscriptReader ref="history" :key="transcriptKey(currentSession)" :session="currentSession" :terminal="source"
-              :active="browsing || showRecords" :joined="joined" :online="!store.cachedSnapshot" :positions="positions" @live-match="liveMatch = $event" @close="focus" />
+            <TranscriptReader ref="history" :key="transcriptKey(currentSession)" :session="currentSession" terminal
+              :active="browsing || showRecords" :joined="joined" :online="!store.cachedSnapshot" :positions="positions" @close="focus" />
           </div>
           <div v-if="joined" class="terminal-lines" :style="snapshot.style">
             <div v-memo="[lines]" :style="{ paddingTop: lines.offset + 'px' }">
@@ -540,7 +555,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
       </div>
       <button v-if="joined" type="button" class="jump-live" :style="{ top: height + 'px' }" @mousedown.prevent @click="focus">↓ 回到底部 · Esc</button>
       <iframe v-if="windowsSrc" ref="windowsFrame" :inert="browsing" :key="currentSession.createdAt" :src="windowsSrc" class="windows-terminal" title="交互终端 / Interactive terminal" @load="windowsLoaded"></iframe>
-      <div v-else-if="nativeName" ref="host" :inert="browsing" class="terminal-host" :data-view="full ? 'full' : 'terminal'" aria-label="交互终端 / Interactive terminal"></div>
+      <div v-else-if="nativeName" ref="host" :inert="browsing" class="terminal-host" data-view="terminal" aria-label="交互终端 / Interactive terminal"></div>
     </div>
     <div v-if="nativeName && connection" class="connection-status" role="status">{{ connection }}</div>
     <div v-if="mobile && runningName" :inert="browsing" class="terminal-keys" role="group" aria-label="终端按键">
@@ -566,14 +581,12 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
 <style scoped>
 .terminal-images { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; flex-shrink:0; background:#131c2a; padding:6px 12px; }
 .terminal-images :deep(.image-attachments) { margin-bottom:0; }
-.terminal-images > button:not(.history-search) { color:white; background:#2563eb; padding:8px; border:0; border-radius:6px; margin-top:8px; }
+.terminal-images > button { color:white; background:#2563eb; padding:8px; border:0; border-radius:6px; margin-top:8px; }
 .session-name { flex:1; min-width:0; color:#c8d4e3; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.history-search { cursor:pointer; border:0; background:transparent; color:#b8dafa; font-size:14px; padding:6px; }
 .terminal-keys { display:flex; gap:2px; background:#101924; padding:3px 3px max(3px,env(safe-area-inset-bottom)); }
 .terminal-keys button { flex:1; min-width:0; min-height:40px; padding:0; color:#dbeafe; font-size:14px; border:0; border-radius:4px; background:#203047; }
 .terminal-keys button:active { background:#31587f; }
 .history { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; background:#000; }
-.history.live-match { background:transparent; }
 .terminal-stage { min-height:0; flex:1; position:relative; overflow:clip; }
 .paper, .records { display:contents; }
 .history.joined { bottom:auto; display:block; overflow:clip; }
@@ -591,16 +604,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut, true); s
 .terminal-area { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction:column; overflow: hidden; background: #000; position: relative; }
 .terminal-host { width: 100%; height:100%; min-width: 0; padding: 8px 4px 4px 8px; box-sizing: border-box; overflow: hidden; }
 .terminal-host :deep(.xterm-rows) { contain: layout paint; }
-/* xterm measures 32 copies of each glyph, then spaces the displayed text by
-   that measurement. Contextual CJK punctuation spacing makes those copies
-   narrower than punctuation in prose. Use full advances in both places. */
-.terminal-host :deep(.xterm) {
-  height: 100%;
-  width: 100%;
-  text-spacing-trim: space-all;
-  text-autospace: no-autospace;
-  font-feature-settings: "chws" 0, "halt" 0;
-}
+.terminal-host :deep(.xterm) { height:100%; width:100%; }
 .windows-terminal { display:block; width: 100%; height:100%; min-height:0; border: 0; }
 .connection-status { position: absolute; right: 12px; top: 52px; z-index: 1; background: var(--bg-secondary); color: var(--text-secondary); border-radius: 6px; padding: 6px 10px; font-size: 12px; pointer-events: none; }
 

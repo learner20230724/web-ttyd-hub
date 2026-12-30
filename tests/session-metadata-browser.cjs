@@ -53,7 +53,7 @@ const createdAt = '2026-10-20T00:00:00Z';
       const verifyView = async label => {
         await page.locator('.reading-views button[aria-pressed="true"]').filter({ hasText: label }).waitFor();
         const panel = label === '回答' ? '.mobile-reading[data-view="answer"]'
-          : '.mobile-reading[data-view="full"]';
+          : '.terminal-host[data-view="terminal"]';
         await page.locator(panel).waitFor();
       };
       const openSession = async name => {
@@ -62,21 +62,21 @@ const createdAt = '2026-10-20T00:00:00Z';
         await page.locator(`[data-session-id="${name}"]`).click();
       };
       await verifyView('回答');
-      await viewButton('全文').click();
-      await verifyView('全文');
+      await viewButton('实时终端').click();
+      await verifyView('实时终端');
       await openSession('background');
       await verifyView('回答');
       await viewButton('回答').click();
       await openSession('reader');
-      await verifyView('全文');
+      await verifyView('实时终端');
       await page.reload();
-      await verifyView('全文');
+      await verifyView('实时终端');
       await page.close(); // Discard the page process and its memory cache.
       held = true; blockSockets = true;
       const writesBefore = readWrites;
       page = await context.newPage();
       await page.goto(url);
-      await verifyView('全文');
+      await verifyView('实时终端');
       await page.locator('[data-session-id="reader"].active').waitFor({ state: 'attached', timeout: 1500 });
       assert.equal(await page.locator('[data-session-id="background"].pinned').count(), 1);
       await page.locator('[data-session-id="reader"]').getByText(/待同步/).waitFor({ state: 'attached', timeout: 1500 });

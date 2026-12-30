@@ -40,7 +40,7 @@ const createdAt = '2026-10-20T00:00:00Z';
     await page.locator('.message.assistant').filter({ hasText: '合成回答：即使通知通道不可用' }).waitFor({ timeout: 1500 });
     assert.equal(await page.locator('.unread-badge').textContent(), '1');
     assert.equal(await page.locator('.working-badge').textContent(), '1');
-    await page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
+    await page.getByRole('button', { name: '实时终端', exact: true }).tap();
     await page.getByText('SYNTHETIC_FULL_TOOL_OUTPUT', { exact: true }).waitFor({ timeout: 1500 });
     await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
     await page.locator('.message.assistant').filter({ hasText: '合成回答：即使通知通道不可用' }).waitFor({ timeout: 1500 });

@@ -139,7 +139,7 @@ async function uncertainSubmission(browser, stage) {
     const dialog = f.page.getByRole('dialog', { name: '回答 Codex 追问' });
     await dialog.getByLabel('你的回答', { exact: true }).fill(questionDraft);
     await dialog.getByRole('button', { name: '提交回答', exact: true }).tap();
-    await dialog.getByText('回答结果未确认，请查看全文后再操作', { exact: true }).waitFor({ timeout: 1500 });
+    await dialog.getByText('回答结果未确认，请查看实时终端后再操作', { exact: true }).waitFor({ timeout: 1500 });
     assert.equal(await dialog.getByLabel('你的回答', { exact: true }).inputValue(), questionDraft);
     assert.equal(await dialog.getByRole('button', { name: '提交回答', exact: true }).isDisabled(), false);
     await f.page.waitForTimeout(1800); // Cross another normal poll without retrying the write.

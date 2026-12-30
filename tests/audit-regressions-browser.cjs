@@ -1,3 +1,4 @@
+const readTerminalRecords = require('./read-terminal-records.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const express = require('express');
@@ -55,8 +56,8 @@ const path = require('node:path');
    reader.codexThreadId='thread-B';reader.activity={available:false,detected:true,busy:false,phase:'unknown'};mode='empty';m.emit('session:activity',reader);await p.waitForTimeout(300);
    assert.equal(await p.getByText('线程 A 的旧回答',{exact:true}).count(),0);assert.equal(await p.locator('.composer textarea').inputValue(),'');
    mode='fallback';await p.getByRole('button',{name:width>=768?'回答':'隐藏执行过程',exact:true}).click();await p.waitForTimeout(200);assert.equal(await p.locator('.mobile-output').count(),0);
-   await p.getByRole('button',{name:width>=768?'全文':'显示执行过程',exact:true}).click();
-   await p.locator('.history-search').click();
+   await p.getByRole('button',{name:'实时终端',exact:true}).click();
+   await readTerminalRecords(p);
    await p.getByText('真实终端输出（合成测试）',{exact:true}).waitFor();
    await p.getByRole('button',{name:width>=768?'回答':'隐藏执行过程',exact:true}).click();await p.locator('.answer-placeholder').waitFor();
    if(width<768) await p.getByRole('button',{name:'会话列表',exact:true}).click();

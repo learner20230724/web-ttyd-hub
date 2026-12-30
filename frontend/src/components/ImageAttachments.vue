@@ -70,7 +70,7 @@ async function addFiles(files, fromClipboard = false) {
             item.count = receipt.imagePosition?.count
             item.handle = receipt.imagePosition?.handle
           } catch {
-            if (!disposed) emit('error', '未确认图片已加入终端，请先查看全文')
+            if (!disposed) emit('error', '未确认图片已加入终端，请先查看实时终端')
             return
           }
           if (disposed || !sameDraft(identity, draftKey(props.session))) return
@@ -115,14 +115,14 @@ async function remove(item) {
       }, body: JSON.stringify({ slot, count, insertedAt: item.insertedAt, handle: item.handle }),
     }), request.signal)
     const data = await untilAbort(response.json(), request.signal)
-    if (!response.ok) throw new Error(data.error || '图片移除失败')
+    if (!response.ok) throw new Error(data.error?.replace('请查看全文', '请查看实时终端') || '图片移除失败')
     if (disposed || draftKey(props.session) !== draftKey(session)) return
     emit('update:modelValue', props.modelValue.filter(image => image.id !== item.id).map(image => {
       if (!image.inTerminal) return image
       const previous = image.slot ?? attached.indexOf(image) + 1
       return { ...image, slot: previous > slot ? previous-1 : previous, count: count-1 }
     }))
-  } catch (error) { if (!disposed) emit('error', request.signal.aborted ? '未确认移除，请查看全文' : error.message) }
+  } catch (error) { if (!disposed) emit('error', request.signal.aborted ? '未确认移除，请查看实时终端' : error.message) }
   finally { clearTimeout(timeout); uploading.value = false; if (!disposed) emit('busy', false) }
 }
 function paste(event) {

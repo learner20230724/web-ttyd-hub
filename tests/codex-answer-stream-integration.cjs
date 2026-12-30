@@ -113,7 +113,7 @@ trust_level = "trusted"
   });
   if (process.env.HUB_STREAM_PREVIEW) await desktop.screenshot({ path: process.env.HUB_STREAM_PREVIEW });
   await composer.fill('保留这条草稿');
-  await desktop.getByRole('button', { name:'全文', exact:true }).click();
+  await desktop.getByRole('button', { name:'实时终端', exact:true }).click();
   await desktop.locator('.terminal-host').waitFor();
   chunk('### 每场流程\n\n1. 共读\n2. 交流\n\n```text\n开始记录');
   await answer(phone).locator('pre').waitFor();

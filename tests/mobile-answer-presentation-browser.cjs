@@ -1,3 +1,4 @@
+const readTerminalRecords = require('./read-terminal-records.cjs');
 // Real Vue renderer with synthetic HTTP data. Distinguish source availability,
 // cached readable dialogue and actual transport failures without terminal input.
 const assert = require('node:assert/strict');
@@ -116,8 +117,8 @@ async function successfulFallback(browser) {
     assert.equal(await f.page.locator('.terminal-segments').count(), 0, 'Terminal output belongs only to full view');
     f.setReply('New live output while the source remains unavailable'); await f.refresh();
     assert.equal(await f.page.getByText(/New live output while the source remains unavailable/).count(), 0);
-    await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-    await f.page.locator('.history-search').tap();
+    await f.page.getByRole('button', { name: '实时终端', exact: true }).tap();
+    await readTerminalRecords(f.page);
     await f.page.getByText(new RegExp(fullDetail)).waitFor({ timeout: 1500 });
     assert.equal(await f.page.locator('.message').count(), 0);
     await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();

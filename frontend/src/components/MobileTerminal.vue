@@ -23,7 +23,7 @@ import MessageImages from './MessageImages.vue'
 import PendingMessages from './PendingMessages.vue'
 import TranscriptReader from './TranscriptReader.vue'
 import { transcriptKey } from '../utils/transcript-cache.mjs'
-const emit = defineEmits(['show-execution', 'show-terminal'])
+const emit = defineEmits(['show-execution'])
 const props = defineProps({ active: Boolean, desktop: Boolean, positions: { type: Map, required: true }, navigationOpen: Boolean, showExecution: Boolean, suspended: Boolean, refreshTrigger: Number, readingVisible: { type: Boolean, default: true }, fontSize: { type: Number, default: 16 } })
 const store = useSessionStore()
 const session = computed(() => store.sessions.find(s => s.name === store.current))
@@ -587,16 +587,15 @@ async function send(key = 'Enter', withText = true) {
       }
     }
     if (props.active && store.current === name) {
-      if (text && kind === 'command' && codex.value) emit('show-terminal')
-      else if (text && kind === 'command') emit('show-execution', true)
+      if (text && kind === 'command') emit('show-execution', !codex.value)
       else { await bottom(); refresh() }
     }
   } catch (e) {
     if (disposed || !sameSession()) return
     const item = pending && pendingBySession.value[name]?.find(item => item.id === pending.id)
     const message = timedOut
-      ? '发送确认超时，终端可能已收到。请先查看全文，确认后再决定是否重发。'
-      : `未确认发送成功，请先查看全文，再决定是否重发：${e.message}`
+      ? '发送确认超时，终端可能已收到。请先核对终端输出，确认后再决定是否重发。'
+      : `未确认发送成功，请先核对终端输出，再决定是否重发：${e.message}`
     if (item) { item.status = 'uncertain'; item.error = message }
     else inputErrors.value[name] = message
   }
@@ -632,16 +631,12 @@ onBeforeUnmount(() => {
           <div class="mobile-session-title" :title="session.displayName || session.name">{{ session.displayName || session.name }}</div>
           <ActivityBadge  class="inline-status" :status="status" :title="elapsed ? `${status.detail}（本轮已运行 ${elapsed}）` : status.detail" />
           <span v-if="elapsed" class="elapsed">已运行 {{ elapsed }}</span>
-          <button v-if="!desktop && codex && session.status === 'running'" class="mobile-live" type="button" aria-label="实时终端"
-            @click="emit('show-terminal')">实时终端</button>
           <FilePicker v-if="canAttach && session.status === 'running'" :key="'files' + attachmentKey" compact :session="session" :busy="Boolean(uploadingName)" :disabled="sending || store.cachedSnapshot" @select="uploadFiles" />
           <ImageAttachments v-if="canAttach && session.status === 'running'" compact insert-into-terminal :paste-documents="uploadFiles" preview-target=".mobile-image-drafts" ref="imagePicker" :key="pickerGeneration" v-model="attachments" :session="session" :disabled="sending || store.cachedSnapshot" @busy="imageUploading = $event" @error="inputErrors[session.name] = $event" />
         </div>
         <!-- Unavailable status stays in the title row; it needs no separate action or reading space. -->
         <div v-if="['waiting', 'error', 'interrupted'].includes(status.state) && !(status.state === 'waiting' && questionPending)" class="status-guidance" :class="status.state">
-          <p>{{ status.state === 'waiting' ? '按 Codex 提示选择或跳过。' : status.detail }}</p>
-          <button v-if="status.state === 'waiting'" type="button" @click="emit('show-terminal')">进入实时终端</button>
-          <button v-else-if="!showExecution" type="button" @click="emit('show-execution', false)">查看全文 <span aria-hidden="true">↗</span></button>
+          <p>{{ status.state === 'waiting' ? '请在实时终端里按提示选择或跳过。' : status.detail }}</p>
         </div>
       </div>
       <textarea v-if="desktop && !showExecution && session.status === 'running'" ref="menuInput" hidden
@@ -719,8 +714,6 @@ onBeforeUnmount(() => {
 .mobile-session-header { padding:5px 12px; border-bottom:1px solid #263143; background:#111a28; flex-shrink:0; }
 .mobile-title-row { display:flex; align-items:center; gap:8px; min-width:0; }
 .mobile-session-title { min-width:0; font-size:15px; font-weight:600; line-height:1.5; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.mobile-live { flex:none; min-height:32px; color:#9ad7ff; border:0; background:transparent; padding:4px; font-size:12px; cursor:pointer; }
-.mobile-live[aria-current] { background:#19344b; }
 .mobile-title-row > .file-picker { margin-left:auto; }
 .file-drafts { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding-bottom:6px; max-height:24vh; overflow:auto; }
 .draft-file { display:inline-flex; align-items:center; gap:4px; max-width:100%; min-width:0; padding-left:8px; background:#25364b; border-radius:6px; font-size:13px; }
@@ -735,7 +728,7 @@ onBeforeUnmount(() => {
 @media (min-width:600px) { .elapsed { display:inline; margin-left:auto; } }
 .status-guidance { display:flex; align-items:center; gap:8px; margin-top:10px; padding:10px 12px; background:#1b2739; border-radius:10px; font-size:12px; line-height:1.6; color:#c1cede; }
 .status-guidance.waiting { background:#342b19; color:#fde68a; }.status-guidance.error { background:#34202a; color:#fecdd3; }
-.status-guidance p { flex:1; min-width:0; }.status-guidance button { flex-shrink:0; padding:6px 8px; font-size:12px; background:transparent; color:inherit; text-decoration:underline; }
+.status-guidance p { flex:1; min-width:0; }
 .mobile-reading { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:18px 16px; touch-action:pan-x pan-y pinch-zoom; }
 .reading-placeholder { color:#98a9c0; font-size:14px; text-align:center; padding:24px 0; }
 .answer-placeholder p { margin:0 0 12px; }.answer-placeholder button { color:#a9d7ff; background:transparent; text-decoration:underline; }

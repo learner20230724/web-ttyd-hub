@@ -54,17 +54,13 @@ async function checkBrowser(name, directory) {
       const key = (code, label) => mobile ? page.locator('.terminal-keys').getByText(label, { exact: true }).tap() : page.keyboard.press(code);
       await page.goto('http://127.0.0.1:' + server.address().port);
       await page.locator('.session-card').click();
-      const full = page.locator('.reading-views button').last();
-      await full.click();
+      await page.getByRole('button', { name: '实时终端', exact: true }).click();
       await page.keyboard.type('/');
       await see(/\/model\s+/);
       await page.keyboard.type('mod', { delay: 60 });
       await see(/›\s*\/mod\s*\n/u);
       await key('Tab', 'Tab');
       await see(/›\s*\/model\s*\n/u);
-      await page.getByRole('button', { name: '实时终端', exact: true }).click();
-      await see(/›\s*\/model\s*\n/u);
-      await full.click();
       await key('Enter', '回车');
       await see(/Select Model and Effort/);
       const selected = async () => (await screen()).match(/›\s*\d+\..*/u)?.[0];

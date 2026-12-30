@@ -145,7 +145,7 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
       await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       await input.fill('/tmp/project/file.md'); await page.locator('.send').tap();
       await page.locator('.pending-message.delivered').waitFor();
-      assert.equal(await page.getByRole('button', { name: '显示执行过程', exact: true }).count(), 1);
+      assert.equal(await page.getByRole('button', { name: '实时终端', exact: true }).count(), 1);
       await page.getByRole('button', { name: '关闭发送提示', exact: true }).tap();
       // A lost confirmation must unlock input without repeating the POST. Test
       // both a response held before headers and a response stalled mid-body.

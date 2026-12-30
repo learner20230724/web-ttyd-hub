@@ -45,11 +45,13 @@ export function useScrollback(stage, history, enabled, markRead) {
     }
     const next = y.value - delta
     if (next <= snapshot.value.start && delta > 0) {
+      // A disclosure can own focus just before its row leaves the DOM.
+      if (records.value?.contains(document.activeElement)) term.focus()
       leave()
       markRead()
       return false
     }
-    if (next > 0 && !showRecords.value && history.value?.hasPages) {
+    if (next > 0 && !showRecords.value && (history.value?.hasPages || history.value?.notice)) {
       history.value.join(snapshot.value.seam)
       showRecords.value = true
       const pending = waiting = snapshot.value

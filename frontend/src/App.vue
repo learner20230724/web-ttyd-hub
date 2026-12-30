@@ -54,15 +54,16 @@ const readingPositions = new Map();
 const readingRefresh = ref(0);
 // The thread can be discovered after launch. Only a different Hub session
 // (name + creation time) has its own view preference.
-const liveTerminal = computed(() => sessionChoice.value === 'terminal' && selected.value?.status === 'running');
+const runningCodex = computed(() => codexSelected.value && selected.value?.status === 'running');
+// Existing per-session preferences can refer to either of the old terminal tabs.
+const executionView = computed(() => runningCodex.value ? 'terminal' : 'full');
 const view = computed(() => {
-  if (liveTerminal.value) return 'terminal';
   if (!isMobile && !codexSelected.value) return 'full';
   const choice = sessionChoice.value;
-  if (choice === 'full' || choice === 'answer') return choice;
-  return isMobile && savedReading.showExecution === true ? 'full' : 'answer';
+  if (choice === 'terminal' || choice === 'full') return executionView.value;
+  if (choice === 'answer') return choice;
+  return isMobile && savedReading.showExecution === true ? executionView.value : 'answer';
 });
-const runningCodex = computed(() => codexSelected.value && selected.value?.status === 'running');
 const useReader = computed(() => runningCodex.value ? view.value === 'answer' : isMobile || selected.value?.status === 'stopped');
 const terminal = ref(null);
 // Cover the first keystrokes between an explicit click and the first verified
@@ -219,12 +220,12 @@ function handleMobileOverlayClick() {
           <button v-if="isMobile || codexSelected" type="button" class="reading-control" :class="{ selected: view === 'answer' }"
             :aria-pressed="view === 'answer'" :aria-label="isMobile ? '隐藏执行过程' : '回答'" title="回答"
             @click="selectView('answer')">回答</button>
-          <button type="button" class="reading-control" :class="{ selected: view === 'full' }"
-            :aria-pressed="view === 'full'" :aria-label="isMobile ? '显示执行过程' : '全文'" :title="runningCodex ? '直接操作 Codex，滚动并搜索全文' : '阅读保存的会话文字'"
+          <button v-if="runningCodex" type="button" class="reading-control terminal-choice" :class="{ selected: view === 'terminal' }"
+            :aria-pressed="view === 'terminal'" title="操作 Codex，上翻查看记录" @click="selectView('terminal')">实时终端</button>
+          <button v-else type="button" class="reading-control" :class="{ selected: view === 'full' }"
+            :aria-pressed="view === 'full'" :aria-label="isMobile ? '显示执行过程' : '全文'" title="阅读保存的会话文字"
             @click="selectView('full')">全文</button>
         </div>
-        <button v-if="runningCodex && (!isMobile || !useReader)" type="button" class="reading-control terminal-choice"
-          :class="{ selected: liveTerminal }" aria-label="实时终端" :aria-current="liveTerminal ? 'true' : undefined" title="打开实时终端" @click="selectView('terminal')">实时终端</button>
         <template v-if="useReader || runningCodex">
           <button type="button" class="reading-control" aria-label="缩小字体" :disabled="currentSize <= (terminalSize ? 8 : 4)" @click="currentSize = Math.max(4, currentSize - 1)">A−</button>
           <button type="button" class="reading-control" aria-label="放大字体" :disabled="currentSize >= 24" @click="currentSize = Math.min(24, currentSize + 1)">A+</button>
@@ -249,8 +250,8 @@ function handleMobileOverlayClick() {
 
       <!-- A view switch removes the reader DOM, not the session's in-flight work. -->
       <MobileTerminal :active="useReader" ref="reader" :positions="readingPositions" :desktop="!isMobile" :show-execution="useReader && view !== 'answer'" :suspended="showCreateDialog || waiting" :refresh-trigger="readingRefresh" :font-size="useReader ? currentSize : readingSize" :navigation-open="isMobile && navigationOpen" :reading-visible="!waiting && useReader && !showCreateDialog && (!isMobile || sidebarCollapsed)"
-        @show-execution="selectView('full'); navigationOpen ||= $event" @show-terminal="selectView('terminal')" />
-      <TerminalView v-if="!useReader && !showCreateDialog" ref="terminal" :full="runningCodex && view === 'full'" :mobile="isMobile"
+        @show-execution="selectView(executionView); navigationOpen ||= $event" />
+      <TerminalView v-if="!useReader && !showCreateDialog" ref="terminal" :mobile="isMobile"
         :positions="readingPositions" :font-size="runningCodex ? fullSize : 15" :visible="!waiting && (!isMobile || sidebarCollapsed)"
         @ready="terminalReady" @offline="cancelOpening" @compose-files="composeFiles" @create="openDialog()" />
     </div>
@@ -360,13 +361,14 @@ function handleMobileOverlayClick() {
   .device-toolbar .toolbar-left { gap:2px !important; }
   .device-toolbar .reading-controls { gap:0; }
   .device-toolbar .reading-control { min-width:36px; padding:3px; }
-  .device-toolbar .terminal-choice { width:36px; line-height:1.15; }
+  .terminal-choice { white-space:nowrap; }
 }
 @media (max-width:389px) {
   .device-toolbar .activity-counters { flex-direction:column; gap:0; }
   .device-toolbar .activity-counters button:not(:only-child) { min-height:26px; padding:1px; }
 }
 @media (max-width:349px) {
+  .terminal-choice { width:36px; white-space:normal; line-height:1.15; padding:3px; }
   .device-toolbar .toggle-btn, .device-toolbar .reading-control { min-width:34px; }
   .device-toolbar .device-trigger { font-size:13px; gap:2px; padding:0; }
 }

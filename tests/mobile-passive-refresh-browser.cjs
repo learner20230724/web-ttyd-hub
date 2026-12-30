@@ -1,3 +1,4 @@
+const readTerminalRecords = require('./read-terminal-records.cjs');
 // Lost one-shot WebView timers, stable server lamps, slow view changes, and no input.
 const assert = require('node:assert/strict');
 const express = require('express');
@@ -42,10 +43,10 @@ const { chromium } = require('playwright');
     assert(reads >= 2); assert.equal(inputs, 0);
     delayFull = true;
     const answer = page.getByRole('button', { name: '隐藏执行过程', exact: true });
-    const full = page.getByRole('button', { name: '显示执行过程', exact: true });
+    const full = page.getByRole('button', { name: '实时终端', exact: true });
     for (let i = 0; i < 3; i++) {
       await full.tap(); assert.equal(await full.getAttribute('aria-pressed'), 'true');
-      assert.equal(await page.locator('.terminal-host').getAttribute('data-view'), 'full');
+      assert.equal(await page.locator('.terminal-host').getAttribute('data-view'), 'terminal');
       await answer.tap();
       await page.getByText('FINAL_WITHOUT_NEW_INPUT', { exact: true }).waitFor({ timeout: 1000 });
       await page.waitForTimeout(1000);
@@ -54,7 +55,7 @@ const { chromium } = require('playwright');
     }
     const before = reads; await answer.tap();
     await page.waitForTimeout(300); assert(reads > before, 'Tapping the active view rechecks it without terminal input');
-    await full.tap(); await page.locator('.history-search').tap(); await page.getByText('FULL_EXECUTION_LOG', { exact: true }).waitFor();
+    await full.tap(); await readTerminalRecords(page); await page.getByText('FULL_EXECUTION_LOG', { exact: true }).waitFor();
     const boxes = await Promise.all([answer, full].map(x => x.boundingBox()));
     assert(boxes.every(x => x.x >= 0 && x.x + x.width <= 360));
     assert.equal(inputs, 0); assert.deepEqual(errors, []);

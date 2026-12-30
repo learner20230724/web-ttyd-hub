@@ -117,7 +117,7 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
       await page.locator('.status-guidance.waiting').waitFor();
       assert.equal(await page.locator('.working-badge').textContent(), '1', 'Changes to the selected session do not affect the count of other workers');
       if (width === 412) await page.screenshot({ path: path.join(output, 'status-waiting-412.png') });
-      await page.getByRole('button', { name: '进入实时终端' }).tap();
+      await page.getByRole('button', { name: '实时终端', exact: true }).tap();
       await page.locator('.terminal-keys').waitFor();
       assert.equal(await page.getByLabel('消息输入').count(), 0);
       await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
@@ -148,10 +148,10 @@ app.use(express.static(process.env.HUB_PUBLIC_DIR || path.join(__dirname, '../se
       await page.getByText(transcript[1].text, { exact: true }).waitFor();
       assert.equal(await page.locator('.mobile-session-header .unread, .mobile-session-header .busy').count(), 0, 'Visible replies never imply a reliable task outcome');
       await page.screenshot({ path: path.join(output, `status-unknown-${width}.png`) });
-      await page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
+      await page.getByRole('button', { name: '实时终端', exact: true }).tap();
       await page.locator('.terminal-host').waitFor();
       assert((await page.locator('.terminal-images').boundingBox()).height < 52);
-      assert.equal(await page.locator('.status-guidance').count(), 0, 'Full view also stays compact');
+      assert.equal(await page.locator('.status-guidance').count(), 0, 'Live terminal also stays compact');
       assert.equal(await page.getByLabel('消息输入').count(), 0);
       await page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
       assert.equal(await page.getByLabel('消息输入').inputValue(), '保留这条尚未发送的中文草稿');

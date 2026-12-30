@@ -84,7 +84,7 @@ const { until, pause } = require('./terminal-fixture.cjs');
     await page.evaluate(() => document.querySelector('.terminal-host').terminal.scrollToTop());
     await page.waitForFunction(() => {
       const b = document.querySelector('.terminal-host').terminal.buffer.active;
-      return b.baseY > 0 && b.viewportY === 0;
+      return b.baseY > 0 && !!document.querySelector('.history.joined');
     });
     session.activity = { ...session.activity, completed: 't4' }; manager.emit('session:activity', session);
     await until(() => terminals.snapshots.some(snapshot => snapshot.completed === 't4'));
@@ -93,7 +93,7 @@ const { until, pause } = require('./terminal-fixture.cjs');
       return Array.from({ length: b.length }, (_, i) => b.getLine(i).translateToString(true)).join('\n').includes('FINAL_t4');
     });
     await pause(150); assert.equal(manager.sync.snapshot().read.reader.completed, 't3');
-    await page.evaluate(() => document.querySelector('.terminal-host').terminal.scrollToBottom());
+    await page.locator('.jump-live').click();
     await until(() => manager.sync.snapshot().read.reader.completed === 't4');
     // A late final reply can change only its body version, after the task's
     // completion was already acknowledged. The actual terminal snapshot must
@@ -106,7 +106,7 @@ const { until, pause } = require('./terminal-fixture.cjs');
     terminals.hold(false);
     await until(() => manager.sync.snapshot().read.reader.contentRevision === 'r2');
     assert.equal(readWrites, beforeRevision + 1);
-    // Full keeps xterm itself at the live cursor, so its buffer position
+    // Scrolling keeps xterm itself at the live cursor, so its buffer position
     // alone cannot prove the new result is visible to the reader.
     await page.locator('.reading-views button').last().click();
     await page.locator('.terminal-host').hover();

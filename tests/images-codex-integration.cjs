@@ -17,11 +17,9 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 async function until(check) { for(let i=0;i<400;i++){const v=await check();if(v)return v;await pause(100);}throw Error('Image integration timed out'); }
 let root, model, initial, rpc, tm, manager, server, wss, streams, browser;
 
-async function checkFullScroll(page) {
+async function checkJoinedScroll(page) {
   const host = page.locator('.terminal-host'), jump = page.locator('.jump-live');
-  const loaded = page.waitForResponse(r => r.url().includes('view=full'));
-  await page.getByRole('button', { name:'全文', exact:true }).click();
-  await loaded;
+  await page.locator('.terminal-choice[aria-pressed=true]').waitFor();
   const draftVisible = text => host.evaluate((el, text) => {
     const term = el.terminal, b = term.buffer.active, box = el.querySelector('.xterm-screen').getBoundingClientRect();
     return Array.from({length:term.rows}, (_, i) => i).some(i =>
@@ -50,8 +48,7 @@ async function checkFullScroll(page) {
   assert(await draftVisible('SECOND_LINE'));
   await page.keyboard.press('Control+u');
   await page.keyboard.press('Control+u');
-  await page.getByRole('button', {name:'实时终端',exact:true}).click();
-  console.log('PASS Codex Full scroll, pointer motion, multiline draft and local Esc', inline ? 'inline' : 'fullscreen');
+  console.log('PASS Codex local scroll, pointer motion, multiline draft and local Esc', inline ? 'inline' : 'fullscreen');
 }
 
 async function checkCodexWheel(page, modelRequests) {
@@ -82,7 +79,20 @@ async function checkCodexWheel(page, modelRequests) {
   assert(latest > 0, 'The portrait terminal shows the end of the transcript');
 
   await screen.hover({ position: { x: 100, y: 100 } });
+  const records = page.locator('.history.joined .transcript');
+  const jump = page.locator('.jump-live');
   const scrollUntil = async (delta, target) => {
+    if (!wheelOnly) {
+      await page.mouse.wheel(0, delta * 100);
+      if (delta < 0) {
+        await records.getByText(/SCROLL_CONTEXT_000/).first().waitFor();
+        assert.equal(await firstLine(), latest, 'The original terminal stays live beneath the local history');
+      } else {
+        await jump.waitFor({ state:'detached' });
+        assert.equal(await firstLine(), target);
+      }
+      return;
+    }
     for (let batch = 0; batch < 14 && (await firstLine()) !== target; batch++) {
       for (let step = 0; step < 8; step++) await page.mouse.wheel(0, delta);
       await pause(150);
@@ -101,7 +111,13 @@ async function checkCodexWheel(page, modelRequests) {
       }));
     }
   });
-  await until(async () => (await firstLine()) < latest);
+  if (wheelOnly) await until(async () => (await firstLine()) < latest);
+  else {
+    await jump.waitFor();
+    const movement = await page.locator('.terminal-lines').evaluate(el =>
+      el.getBoundingClientRect().top - el.closest('.terminal-stage').getBoundingClientRect().top);
+    assert(Math.abs(movement - 150) < 1, 'Fractional deltas add up to 150 pixels');
+  }
   await scrollUntil(120, latest);
 
   const selection = await screen.evaluate(element => {
@@ -193,6 +209,9 @@ async function checkCodexWheel(page, modelRequests) {
     if (process.argv.includes('--mac')) {
       await desktop.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'MacIntel' }));
     }
+    // With no saved records, an alternate screen must still receive native
+    // mouse reports and navigate its own history.
+    await desktop.route('**/api/sessions/*/mobile?view=full*', route => route.fulfill({ json:{ text:'' } }));
     await desktop.goto(base);
     await desktop.locator('.session-card').click();
     await desktop.getByRole('button', { name: '实时终端', exact: true }).click();
@@ -390,7 +409,7 @@ async function checkCodexWheel(page, modelRequests) {
   const top = await reader.evaluate(el=>el.scrollTop);
   await terminalTab.click();
   await desktop.waitForFunction(()=>document.querySelector('.terminal-host')?.terminal?.options.disableStdin===false);
-  assert.equal(await terminalTab.getAttribute('aria-current'),'true');
+  assert.equal(await terminalTab.getAttribute('aria-pressed'),'true');
   assert.equal(await replyImages.count(),0);
   await answerTab.click();
   await checkLatest();
@@ -412,7 +431,7 @@ async function checkCodexWheel(page, modelRequests) {
     const t=document.querySelector('.terminal-host')?.terminal, b=t?.buffer.active;
     return t?.options.disableStdin===false && Array.from({length:t.rows},(_,i)=>b.getLine(b.viewportY+i)?.translateToString(true)).some(row=>row?.includes('KEEP_DRAFT'));
   });
-  await checkFullScroll(desktop);
+  await checkJoinedScroll(desktop);
   await desktop.locator('.xterm-helper-textarea').focus();
   await desktop.keyboard.press('Control+u');
   const screenText = () => desktop.evaluate(() => { const t=document.querySelector('.terminal-host').terminal,b=t.buffer.active;return Array.from({length:b.length},(_,i)=>b.getLine(i).translateToString(true)).join('\n'); });
@@ -439,7 +458,7 @@ async function checkCodexWheel(page, modelRequests) {
   await desktop.setViewportSize({width:1100,height:760});
   if (inline) {
     const host = desktop.locator('.terminal-host');
-    await desktop.getByRole('button', { name: '全文', exact: true }).click();
+    await desktop.getByRole('button', { name: '实时终端', exact: true }).click();
     const readPosition = () => host.evaluate(el => {
       const b = el.terminal.buffer.active;
       return { top: b.viewportY, bottom: b.baseY, type: b.type, cols: el.terminal.cols };
@@ -535,7 +554,7 @@ async function checkCodexWheel(page, modelRequests) {
     assert.equal(requests, before + 1);
     assert.equal(lastUserInput.filter(item => item.type === 'input_image').length, 1);
   }
-  console.log('PASS actual Codex receives one image turn after page-level paste and immediate Enter in Answer and Full');
+  console.log('PASS actual Codex receives one image turn after page-level paste and immediate Enter in Answer and Live Terminal');
   for (const tab of [answerTab, terminalTab]) {
     const text = tab === answerTab ? '回答页粘贴第一行\n保留第二行' : '终端页粘贴第一行\n保留第二行';
     await tab.click();
@@ -553,7 +572,7 @@ async function checkCodexWheel(page, modelRequests) {
   console.log('PASS mobile removal: restored legacy and single attachments, first of two, phone and terminal text retained, only the intended image delivered');
   console.log('PASS submitted CJK transcript: complete rendered text and visible rightmost glyphs at three viewport widths');
   if (!inline) console.log('PASS fullscreen wheel + fractional trackpad deltas preserve drafts without model input');
-  console.log('PASS desktop Answer and Full: inline reply pixels match phone, reload and retry, chronological messages, draft and scroll restoration, interactive terminal');
+  console.log('PASS desktop Answer and Live Terminal: inline reply pixels match phone, reload and retry, chronological messages, draft and scroll restoration, interactive terminal');
   console.log('PASS actual Codex: PNG upload -> image attachment -> model input_image; real view_image and generated-event previews; reload and desktop/mobile image rendering.');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{
   await browser?.close();streams?.close();wss?.clients.forEach(c=>c.terminate());wss?.close();manager?.cleanup();

@@ -235,7 +235,7 @@ async function check(browser, mobile) {
   assert(!(await draft.isVisible()));
   await choose('a');
   await addDraft('a');
-  const full = page.locator('.reading-views button').filter({ hasText: '全文' });
+  const full = page.locator('.reading-views button').filter({ hasText: '实时终端' });
   const answer = page.locator('.reading-views button').filter({ hasText: '回答' });
   await activate(full);
   await page.waitForFunction(() => document.querySelector('.terminal-host')?.terminal?.options.disableStdin === false);

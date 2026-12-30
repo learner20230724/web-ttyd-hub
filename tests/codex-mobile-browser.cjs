@@ -177,7 +177,7 @@ async function mobileQuotaReturn(browser, url) {
       assert.equal(posts.length, 2); assert.deepEqual(posts[1], { name: 'reader', id: 'second', action: 'skip' });
       requests = [makeQuestion('third')];
       await page.getByRole('button', { name: '回答追问', exact: true }).waitFor();
-      offline = true; await page.getByText('追问连接暂不可用，请稍候或查看全文。', { exact: true }).waitFor();
+      offline = true; await page.getByText('追问连接暂不可用，请稍候或查看实时终端。', { exact: true }).waitFor();
       assert(await page.getByRole('button', { name: '跳过追问', exact: true }).isDisabled());
       offline = false; await page.waitForFunction(() => !document.querySelector('.question-prompt .primary')?.disabled);
       await page.getByRole('button', { name: '回答追问', exact: true }).tap();

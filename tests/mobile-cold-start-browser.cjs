@@ -1,3 +1,4 @@
+const readTerminalRecords = require('./read-terminal-records.cjs');
 // Cold WebView lifecycle, real rollout parser/mobile route, synthetic data only.
 // No live terminal/model/shared read write. Cold-start scenarios submit no input;
 // replacement scenarios use only the isolated fixture's fake input endpoint.
@@ -125,8 +126,8 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
         assert.equal(await f.page.getByText('暂时无法读取回答，正在自动重试。', { exact: true }).count(), 0,
           'An optional cached terminal snapshot is not a failed answer request');
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '01-cold-start-fallback.png') });
-        await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-        await f.page.locator('.history-search').tap();
+        await f.page.getByRole('button', { name: '实时终端', exact: true }).tap();
+        await readTerminalRecords(f.page);
         await f.page.getByText('正在等待这段会话的文字记录…', { exact: true }).waitFor({ timeout: 1000 });
         await f.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
         await f.page.getByText(cachedFallback ? dialoguePending : '正在读取回答…', { exact: true }).waitFor({ timeout: 1000 });
@@ -137,8 +138,8 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
         await f.page.locator('.mobile-session-header[data-activity-state="idle"]').waitFor({ timeout: 1000 });
         assert(f.discoveryReads >= 2, 'Discovery retries while idle; a message cannot be its trigger');
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '02-cold-start-idle-answer.png') });
-        await f.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-        await f.page.locator('.history-search').tap();
+        await f.page.getByRole('button', { name: '实时终端', exact: true }).tap();
+        await readTerminalRecords(f.page);
         await f.page.locator('.transcript summary').first().tap({ timeout: 3000 });
         await f.page.getByText(/TOOL_DETAIL_ONLY_IN_FULL/).waitFor({ timeout: 1000 });
         if (cachedFallback) await f.page.screenshot({ path: path.join(screenshots, '03-cold-start-full.png') });
@@ -177,8 +178,8 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
       assert.equal(await unavailable.page.locator('.mobile-output').count(), 0);
       assert.equal(await unavailable.page.locator('.status-guidance').count(), 0, 'An unavailable answer needs no additional header banner');
       await unavailable.page.screenshot({ path: path.join(screenshots, '05-answer-source-unavailable.png') });
-      await unavailable.page.getByRole('button', { name: '显示执行过程', exact: true }).tap();
-      await unavailable.page.locator('.history-search').tap();
+      await unavailable.page.getByRole('button', { name: '实时终端', exact: true }).tap();
+      await readTerminalRecords(unavailable.page);
       await unavailable.page.getByText('正在等待这段会话的文字记录…', { exact: true }).waitFor({ timeout: 1000 });
       assert.equal(unavailable.inputs, 0);
       await unavailable.page.getByRole('button', { name: '隐藏执行过程', exact: true }).tap();
@@ -187,7 +188,7 @@ async function fixture(browser, { hidden = false, cachedFallback = false, withOt
       assert.equal(await unavailable.page.locator('.answer-placeholder').count(), 0,
         'Natural source recovery clears the waiting state without input');
       assert.equal(unavailable.inputs, 0);
-      console.log('PASS successful terminal fallback stays neutral past ten seconds, keeps Full accessible and naturally restores the answer without input');
+      console.log('PASS successful terminal fallback stays neutral past ten seconds, keeps Live Terminal accessible and naturally restores the answer without input');
     } finally { await unavailable.close(); }
     const replacement = await fixture(browser, { withOther: true });
     try {

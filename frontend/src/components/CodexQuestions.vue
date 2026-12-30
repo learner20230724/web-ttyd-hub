@@ -49,7 +49,7 @@ async function submit(action) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: submitController.signal,
       body: JSON.stringify({ action, ...(action === 'answer' ? { answers: Object.fromEntries(request.questions.map(q => [q.id, responseText(request, q)])) } : {}) }),
     }), submitController.signal)
-    const data = await untilAbort(response.json(), submitController.signal); if (!response.ok) throw Error(data.error || '未确认回答是否送达，请查看全文')
+    const data = await untilAbort(response.json(), submitController.signal); if (!response.ok) throw Error(data.error?.replace('请查看全文', '请查看实时终端') || '未确认回答是否送达，请查看实时终端')
     drafts.delete(request.id)
     if (token === epoch) {
       close(); requests.value = requests.value.filter(r => r.id !== request.id)
@@ -57,7 +57,7 @@ async function submit(action) {
       clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { notice.value = '' }, 4500)
       emit('handled')
     }
-  } catch (e) { if (token === epoch) error.value = e.name === 'AbortError' ? '回答结果未确认，请查看全文后再操作' : e.message }
+  } catch (e) { if (token === epoch) error.value = e.name === 'AbortError' ? '回答结果未确认，请查看实时终端后再操作' : e.message }
   finally { clearTimeout(timeout); sending.value = false; if (token === epoch) { controller?.abort(); clearTimeout(timer); void poll(token) } }
 }
 watch(() => props.sessionName, () => {
@@ -70,7 +70,7 @@ onBeforeUnmount(() => { disposed = true; epoch++; clearTimeout(timer); clearTime
     <template v-if="current">
       <div class="prompt-summary"><strong>{{ current.isBlocking ? '有追问待回答' : 'Codex 想确认一下' }}<span v-if="current.questions.length > 1"> · {{ current.questions.length }} 个问题</span></strong><p>{{ current.questions[0]?.question }}</p></div>
       <div class="prompt-actions"><button type="button" class="primary" :disabled="sending || !connected || current.submitting" @click="open">回答追问</button><button type="button" :disabled="sending || !connected || current.submitting" @click="submit('skip')">跳过追问</button></div>
-      <p v-if="!connected" class="question-error" role="status">追问连接暂不可用，请稍候或查看全文。</p>
+      <p v-if="!connected" class="question-error" role="status">追问连接暂不可用，请稍候或查看实时终端。</p>
       <p v-if="sending || current.submitting" role="status">正在提交…</p>
     </template>
     <p v-if="notice" role="status">{{ notice }}</p><p v-if="error && !opened" class="question-error" role="alert">{{ error }}</p>
