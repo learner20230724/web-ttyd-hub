@@ -259,7 +259,9 @@ const { chromium } = require('playwright');
     let creates = 0; page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/api/sessions')) creates++; });
     await page.goto(url); await page.getByText('归档（0）', { exact: true }).click();
     await page.getByRole('button', { name: '查看历史全文' }).click();
-    await page.getByLabel('Codex 项目目录').selectOption(project);
+    const folder = page.locator('button.project').filter({ hasText: 'sample' });
+    await folder.waitFor();
+    if (await folder.getAttribute('aria-expanded') !== 'true') await folder.click();
     await page.locator('label.history-row').filter({ has: page.locator(`input[value="${id}"]`) }).click();
     await page.getByRole('button', { name: '只读查看全文' }).click();
     await page.waitForFunction(() => {

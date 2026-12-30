@@ -1,18 +1,23 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
 const { history, isProjectPath, pathKey } = require('./codex-history');
 
+const { matchesThread } = require('./session-identity');
+const { readDesktop, organize } = require('./codex-layout');
+
 // Read desktop project metadata only; CLI history is supplied by codex-history.
-function listProjects(filename = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), '.codex-global-state.json')) {
+function listProjects(filename) {
   let state;
-  try { state = JSON.parse(fs.readFileSync(filename, 'utf8')); }
+  try { state = filename ? JSON.parse(fs.readFileSync(filename, 'utf8')) : readDesktop(history().home).state; }
   catch { return { projects: [], error: '无法读取 Codex 项目列表，请先在本机 Codex 中打开项目后刷新。' }; }
+  return localPaths(state);
+}
+function localPaths(state) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return { projects: [] };
   const projects = [], seen = new Set();
   const selected = state['selected-project'];
   function add(root, name, active = false) {
-    if (!isProjectPath(root)) return;
+    if (!isProjectPath(root) || root.split(/[\\/]/).includes('.chatgpt-projects')) return;
     const key = pathKey(root);
     if (seen.has(key)) return;
     try {
@@ -32,9 +37,8 @@ function listProjects(filename = path.join(process.env.CODEX_HOME || path.join(o
   for (const root of Array.isArray(state['electron-saved-workspace-roots']) ? state['electron-saved-workspace-roots'] : []) add(root);
   return { projects };
 }
-async function getProjects() {
-  const rows = await history().load();
-  const { projects } = listProjects();
+function availablePaths(desktop, rows) {
+  const { projects } = localPaths(desktop.state);
   const seen = new Set(projects.map(x => pathKey(x.path)));
   const roots = [...rows.map(x => x.cwd), process.env.HUB_CWD || process.cwd()];
   for (const root of roots) {
@@ -46,6 +50,18 @@ async function getProjects() {
       seen.add(pathKey(root));
     } catch {}
   }
+  return projects;
+}
+
+async function getCatalog(sessions = [], paths) {
+  const rows = await history().load();
+  const desktop = readDesktop(history().home);
+  return organize(desktop, paths || availablePaths(desktop, rows), rows, sessions);
+}
+
+async function getProjects() {
+  const rows = await history().load();
+  const projects = availablePaths(readDesktop(history().home), rows);
   const counts = new Map();
   for (const row of rows) counts.set(pathKey(row.cwd), (counts.get(pathKey(row.cwd)) || 0) + 1);
   return { projects: projects.map(x => ({ ...x, sessionCount: counts.get(pathKey(x.path)) || 0 })) };
@@ -56,4 +72,25 @@ async function resolveProject(cwd) {
   if (!project) throw new Error('请选择当前 Codex 项目列表中仍然存在的项目目录');
   return project.path;
 }
-module.exports = { listProjects, getProjects, resolveProject };
+
+async function historyPage(query, live, paths) {
+  const q = typeof query.q === 'string' ? query.q.slice(0, 200).toLowerCase() : '';
+  const offset = Number(query.offset || 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效的分页位置');
+  let source;
+  if (query.project !== undefined) {
+    source = (await getCatalog([], paths)).buckets.get(query.project);
+    if (!source) throw new Error('项目已变更，请刷新目录');
+  } else {
+    const cwd = await resolveProject(query.cwd);
+    source = (await history().load()).filter(x => pathKey(x.cwd) === pathKey(cwd));
+  }
+  const rows = q ? source.filter(x => `${x.title} ${x.id}`.toLowerCase().includes(q)) : source;
+  const sessions = rows.slice(offset, offset + 50).map(({ rolloutPath, ...row }) => {
+    const linked = live.find(x => x.shell === 'codex' && x.cwd && pathKey(x.cwd) === pathKey(row.cwd) &&
+      matchesThread(x, row.id) && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now()));
+    return { ...row, hubSession: linked ? { name: linked.name, status: linked.status, archived: !!linked.archivedAt } : null };
+  });
+  return { sessions, total: rows.length, nextOffset: offset + sessions.length < rows.length ? offset + sessions.length : null };
+}
+module.exports = { historyPage, getCatalog, listProjects, getProjects, resolveProject };

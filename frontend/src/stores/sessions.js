@@ -193,8 +193,8 @@ export const useSessionStore = defineStore('sessions', () => {
     }
     saveLayout(moveSession(sessions.value, layout.value, name, target, after, activityState))
   }
-  function moveByKeyboard(name, direction) {
-    const group = sortedSessions.value.filter(s => isPinned(s.name) === isPinned(name))
+  function moveByKeyboard(name, direction, peers = sortedSessions.value) {
+    const group = peers.filter(s => isPinned(s.name) === isPinned(name))
     const target = group[group.findIndex(s => s.name === name) + direction]
     if (target) reorderSession(name, target.name, direction > 0)
   }

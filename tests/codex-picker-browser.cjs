@@ -57,7 +57,7 @@ async function main() {
       await page.goto(`http://127.0.0.1:${server.address().port}`);
       const dialog = page.getByRole('dialog');
       const primary = dialog.locator('.modal-footer .btn-primary');
-      const project = page.getByLabel('Codex 项目目录');
+      const project = i => dialog.locator('button.project').filter({ hasText: '项目 ' + (i ? 'B' : 'A') }).click();
       const radio = id => dialog.locator(`input[name="codex-history"][value="${id}"]`);
       const row = id => dialog.locator('label.history-row').filter({ has: page.locator(`input[value="${id}"]`) });
       const choose = id => mobile ? row(id).tap() : row(id).click();
@@ -86,7 +86,7 @@ async function main() {
       assert.ok(await dialog.evaluate(el => [...el.querySelectorAll('*')].some(child => child.scrollTop > 0)),
         'Scrolling reaches the last row of a long history');
       await Promise.all([page.waitForRequest(req => req.url().includes('/codex-history/' + idA)), choose(idA)]);
-      await project.selectOption(projects()[1]);
+      await project(1);
       await ensureRows(1);
       assert.ok(await radio('').isChecked(), 'Changing project must clear the previous thread');
       assert.ok(!await search.isVisible(), 'Browsing all four rows must not require a search');
@@ -121,7 +121,7 @@ async function main() {
       assert.equal(await row(fixtures[1][0].id).count(), 0);
       await choose(idB);
       await page.getByText('B answer', { exact: true }).waitFor();
-      await project.selectOption(projects()[0]);
+      await project(0);
       await ensureRows(0);
       if (await search.isVisible()) assert.equal(await search.inputValue(), '');
       assert.equal(await dialog.locator('.history-preview').count(), 0);
@@ -135,7 +135,7 @@ async function main() {
       await openSidebar();
       await page.locator('.archive-section summary').click();
       await page.getByRole('button', { name: '查看历史全文' }).click();
-      await project.selectOption(projects()[1]);
+      await project(1);
       await ensureRows(1);
       assert.equal(await radio('').count(), 0, 'Read-only history has no new session option');
       assert.equal(await primary.count(), 0);

@@ -1,16 +1,48 @@
 <script setup>
-import { ref, onBeforeUnmount } from "vue";
+import { ref, computed, watch, onBeforeUnmount } from "vue";
 import { useSessionStore } from "../stores/sessions";
 import SessionCard from "./SessionCard.vue";
 import CodexUsageCard from "./CodexUsageCard.vue";
 
-defineProps({
+import { directory, loadDirectory, sessionGroups } from '../utils/project-directory.mjs'
+import Icon from './DirectoryIcon.vue'
+
+const props = defineProps({
   collapsed: Boolean,
   mobile: Boolean, // New prop to detect if we are in mobile mode (optional, or just use css media queries)
 });
 
 const emit = defineEmits(["create", "select", "history"]);
 const store = useSessionStore();
+// Refresh on open or a changed session identity, never for activity polling.
+const signature = computed(() => props.collapsed || store.cachedSnapshot ? '' :
+  JSON.stringify(store.sortedSessions.filter(s => s.cwd).map(s => [s.name, s.createdAt, s.codexThreadId || s.resumeThreadId]).sort()))
+watch(signature, value => {
+  if (value && value !== '[]') loadDirectory().catch(() => { /* keep the working session list offline */ })
+}, { immediate: true })
+const folded = ref(new Set())
+function toggle(id) { if (!folded.value.delete(id)) folded.value.add(id) }
+const groups = computed(() => props.collapsed ? [] : sessionGroups(directory.value, store.sortedSessions, store.isPinned))
+const headings = computed(() => {
+  const flat = []
+  if (!groups.value.length) return store.sortedSessions.map(s => ({ session:s, key:'s:' + s.name }))
+  for (const g of groups.value) {
+    flat.push({ key:g.id, label:g.name, count:g.items.reduce((n,p)=>n+p.rows.length,0) })
+    if (folded.value.has(g.id)) continue
+    for (const p of g.items) {
+      if (p.name) {
+        flat.push({ key:p.id, label:p.name, project:true, count:p.rows.length })
+        if (folded.value.has(p.id)) continue
+      }
+      for (const s of p.rows) flat.push({ key:'s:' + s.name, session:s, group:p.id, peers:p.rows })
+    }
+  }
+  return flat
+})
+watch(() => store.current, name => {
+  for (const g of groups.value) for (const p of g.items)
+    if (p.rows.some(s => s.name === name)) { folded.value.delete(g.id); folded.value.delete(p.id) }
+})
 function select(name) { store.select(name); emit('select'); }
 const list = ref(null);
 const dragging = ref(null);
@@ -27,6 +59,7 @@ function updateTarget() {
   const card = document.elementFromPoint(pointerX, pointerY)?.closest('[data-session-id]');
   const name = card?.dataset.sessionId;
   if (!card || !list.value?.contains(card) || name === dragging.value ||
+      headings.value.find(x => x.session?.name === name)?.group !== headings.value.find(x => x.session?.name === dragging.value)?.group ||
       store.isPinned(name) !== store.isPinned(dragging.value)) {
     dropTarget.value = null;
     return;
@@ -113,17 +146,21 @@ onBeforeUnmount(() => finishDrag());
 
     <p v-if="store.layoutError" class="sort-hint" role="alert">{{ store.layoutError }}</p>
     <div ref="list" class="session-list" :class="{ sorting: dragging }">
-      <SessionCard
-        v-for="s in store.sortedSessions"
-        :key="s.name"
-        :session="s"
-        :active="store.current === s.name"
-        :collapsed="collapsed"
-        :class="{ dragging: dragging === s.name, 'drop-before': dropTarget === s.name && !dropAfter, 'drop-after': dropTarget === s.name && dropAfter }"
-        @drag-start="startDrag"
-        @click="select(s.name)"
-        @select="select"
-      />
+      <template v-for="entry in headings" :key="entry.key">
+        <button v-if="!entry.session" class="directory-heading" :class="{ project:entry.project }"
+          :aria-expanded="!folded.has(entry.key)" @click="toggle(entry.key)">
+          <Icon :name="entry.project ? 'folder' : 'fold'" /><span>{{ entry.label }}</span><small>{{ entry.count }}</small>
+        </button>
+        <SessionCard v-else
+          :session="entry.session" :peers="entry.peers"
+          :active="store.current === entry.session.name"
+          :collapsed="collapsed"
+          :class="{ dragging: dragging === entry.session.name, 'drop-before': dropTarget === entry.session.name && !dropAfter, 'drop-after': dropTarget === entry.session.name && dropAfter }"
+          @drag-start="startDrag"
+          @click="select(entry.session.name)"
+          @select="select"
+        />
+      </template>
 
       <div v-if="!store.sortedSessions.length" class="empty-hint" v-show="!collapsed">
         <p>还没有会话</p>
@@ -144,6 +181,18 @@ onBeforeUnmount(() => finishDrag());
 </template>
 
 <style scoped>
+.directory-heading {
+  border:0; background:none; color:var(--text-primary); cursor:pointer;
+  display:flex; flex:none; align-items:center; text-align:left; padding:6px 4px; gap:8px;
+  min-height:38px; font-size:14px; font-weight:600; overflow-wrap:anywhere;
+}
+.directory-heading small { margin-left:auto; font-variant-numeric:tabular-nums; color:var(--text-secondary); }
+.directory-heading svg { flex:none; width:16px; color:var(--text-secondary); }
+.directory-heading[aria-expanded=true] svg { color:#c8f542; }
+.directory-heading:not(.project)[aria-expanded=true] svg { transform:rotate(90deg); }
+.directory-heading.project { padding-left:15px; color:var(--text-secondary); font-weight:500; }
+.directory-heading:hover { color:var(--text-primary); }
+@media (pointer:coarse) { .directory-heading { min-height:48px; } }
 .archive-section { flex-shrink:0; max-height:40%; overflow:auto; border-top:1px solid var(--border-color); padding:8px; }
 .archive-section summary { cursor:pointer; font-size:12px; color:var(--text-secondary); padding:8px; }
 .archive-history { margin:0 8px 8px; color:#aad9ff; background:transparent; padding:6px 8px; border:0; cursor:pointer; }

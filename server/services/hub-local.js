@@ -61,10 +61,56 @@ function localRequest(req, ws) {
   });
 }
 
+// A signed connector may arrive before the session service can restart.
+// Read only the authenticated service's own catalog. All previews, launches,
+// and mutations still go through its normal validation and process manager.
+let legacyService;
+async function legacyDirectory(reply, res, query) {
+  const data = await readJson(reply);
+  if (Array.isArray(data.sections)) {
+    legacyService = null;
+    return sendJson(res, data);
+  }
+  if (!Array.isArray(data.projects)) throw Error('Missing project catalog');
+  const sessions = await new Promise((resolve, reject) => {
+    const req = localRequest({ url:'/api/sessions', method:'GET', headers:{} }, false);
+    req.on('error', reject);
+    req.setTimeout(12000, () => req.destroy(Error('Session list timed out')));
+    req.on('response', r => {
+      if (r.statusCode !== 200) { r.resume(); return reject(Error('Local Hub unavailable')); }
+      readJson(r).then(data => resolve(data.sessions), reject);
+    });
+    req.end();
+  });
+  if (!Array.isArray(sessions)) throw Error('No session list');
+  const { getCatalog, historyPage } = require('./codex-projects');
+  const result = query ? await historyPage(query, sessions, data.projects) :
+    { sections:(await getCatalog(sessions, data.projects)).sections };
+  legacyService = true;
+  sendJson(res, result);
+}
+async function readJson(response) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response) {
+    if ((size += chunk.length) > 16 * 1024 * 1024) throw Error('Oversize response');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks));
+}
+function sendJson(res, data) {
+  res.writeHead(200, { 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store' });
+  res.end(JSON.stringify(data));
+}
+
 const hub = http.createServer((req, res) => {
   res.shouldKeepAlive = false;
   if (!allowed(req, false)) return res.writeHead(403).end();
-  const upstream = localRequest(req, false);
+  const [route, search] = req.url.split('?');
+  const params = new URLSearchParams(search);
+  const tree = req.method === 'GET' && route === '/api/sessions/projects' && params.get('view') === 'tree';
+  const page = req.method === 'GET' && route === '/api/sessions/codex-history' && params.has('project') && legacyService !== false;
+  const upstream = localRequest(page ? { method:'GET', url:'/api/sessions/projects', headers:{} } : req, false);
   res.once('close', () => upstream.destroy());
   req.on('error', () => upstream.destroy());
   upstream.on('error', () => {
@@ -73,6 +119,11 @@ const hub = http.createServer((req, res) => {
   });
   upstream.once('response', reply => {
     reply.on('error', () => res.destroy());
+    if (reply.statusCode === 200 && (page || tree && !reply.headers['x-ttyd-directory'])) {
+      return legacyDirectory(reply, res, page ? Object.fromEntries(params) : null)
+        .catch(() => { if (!res.headersSent) res.writeHead(502); res.end(); });
+    }
+    if (tree && reply.statusCode === 200) legacyService = false;
     res.writeHead(reply.statusCode, pick(reply.headers, responseHeaders));
     reply.pipe(res);
   });

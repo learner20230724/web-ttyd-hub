@@ -11,7 +11,7 @@ const WebSocket = require('ws');
 const createLink = require('../server/services/hub-link');
 
 // Each fixture uses a real child process and an isolated loopback Hub with synthetic keys.
-async function setup(t, prefix = '') {
+async function setup(t, prefix = '', desktop) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub link '));
   const auth = path.join(dir, 'auth.json');
   const cookieKey = randomBytes(32).toString('hex');
@@ -29,7 +29,7 @@ async function setup(t, prefix = '') {
     spawn() {
       const child = spawn(process.execPath, [
         path.join(__dirname, '../server/services/hub-local.js'), port, auth, ...(prefix ? [prefix] : []),
-      ], { windowsHide: true });
+      ], { windowsHide: true, env: { ...process.env, CODEX_HOME:dir } });
       children.push(child);
       return child;
     },
@@ -57,6 +57,17 @@ async function setup(t, prefix = '') {
   server.on('request', (req, res) => {
     if (!authorized(req)) { res.writeHead(401).end(); return; }
     res.setHeader('Set-Cookie', 'local_test=private');
+    if (desktop) {
+      if (req.url === prefix + '/api/sessions') return res.end('{"sessions":[]}');
+      if (req.url.startsWith(prefix + '/api/sessions/projects')) {
+        if (desktop.deny) return res.writeHead(401).end();
+        if (desktop.native) {
+          res.setHeader('x-ttyd-directory','1');
+          return res.end('{"sections":[]}');
+        }
+        return res.end(JSON.stringify({ projects:[{ name:'Sample', path:dir, sessionCount:0 }] }));
+      }
+    }
     if (req.url === prefix + '/api/sessions/one/input') return; // Disconnect after accepting input.
     if (req.url === prefix + '/api/sessions/two/input' &&
         (req.headers['transfer-encoding'] !== 'chunked' || req.headers['content-type'] !== 'application/json')) {
@@ -210,4 +221,24 @@ test('failed startup rejects all waiting users and shutdown cannot start a new p
   link.close();
   await assert.rejects(link.open());
   assert.equal(starts, 1);
+});
+
+test('a signed directory connector keeps an authenticated busy Hub usable until it switches', async t => {
+  const desktop = {};
+  const f = await setup(t, '/home-terminal', desktop);
+  const tree = '/api/sessions/projects?view=tree';
+  const response = await f.request(tree);
+  assert.equal(response.status,200);
+  const project = JSON.parse(response.data).sections[0].items[0];
+  assert.equal(project.name,'Sample');
+  const page = await f.request('/api/sessions/codex-history?project=' + project.id);
+  assert.deepEqual(JSON.parse(page.data), { sessions:[], total:0, nextOffset:null });
+  desktop.deny = true;
+  assert.equal((await f.request(tree)).status,401);
+  assert.equal((await f.request('/api/sessions/codex-history?project=' + project.id)).status,401);
+  desktop.deny = false;
+  desktop.native = true;
+  assert.deepEqual(JSON.parse((await f.request(tree)).data),{sections:[]});
+  const after = '/api/sessions/codex-history?project=native';
+  assert.equal((await f.request(after)).data.toString(),'/home-terminal' + after);
 });

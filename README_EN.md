@@ -12,7 +12,7 @@ Web TTYd Hub is a self-hosted browser workspace for Codex and terminal sessions,
 
 ## Switch machines in one Hub
 
-When an administrator has connected multiple machines, tap the current machine name next to the menu on your phone. A check mark identifies the active machine. Tap another name to switch or tap outside to dismiss the list. On a desktop, use the device bar. Open an existing session or choose a project and start a new one. You can skip the first-use guide.
+When an administrator has connected multiple machines, tap the current machine name next to the menu on your phone. A check mark identifies the active machine. Tap another name to switch or tap outside to dismiss the list. On a desktop, use the device bar. Expand a section and project to open an existing conversation or start a new one. Pinned conversations and threads filed directly in a section are selectable in place. Use the search field to narrow the directory. You can skip the first-use guide.
 
 Each selection opens the full Hub on that machine. Projects, [Codex history](docs/codex-history.md), account usage and remaining quota, conversations, attachments and live terminals all use the selected machine's services. Available features depend on its local software and account. Files you attach go to that machine. Switching keeps running tasks on their original hosts and separates browser drafts and session selections by device.
 

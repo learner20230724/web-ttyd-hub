@@ -5,6 +5,7 @@ import ActivityBadge from './ActivityBadge.vue';
 
 const props = defineProps({
   session: Object,
+  peers: Array,
   active: Boolean,
   collapsed: Boolean,
 });
@@ -101,8 +102,8 @@ function cancelRemove(e) {
     <button v-if="!collapsed && !editing && !confirming && !session.archivedAt" class="drag-handle" type="button"
       title="拖动排序；也可按上下方向键" :aria-label="`拖动排序 ${session.displayName || session.name}`"
       @pointerdown.stop="emit('drag-start', $event, session.name)" @click.stop
-      @keydown.up.prevent.stop="store.moveByKeyboard(session.name, -1)"
-      @keydown.down.prevent.stop="store.moveByKeyboard(session.name, 1)">⠿</button>
+      @keydown.up.prevent.stop="store.moveByKeyboard(session.name, -1, peers)"
+      @keydown.down.prevent.stop="store.moveByKeyboard(session.name, 1, peers)">⠿</button>
     <ActivityBadge v-if="collapsed" :status="store.activityStatus(session)" compact />
 
     <Teleport to="body">

@@ -2,7 +2,7 @@ const express = require('express');
 const { matchesThread, currentThread } = require('../services/session-identity');
 const files = require('../services/session-files');
 const contentResponse = require('../services/content-response');
-const { getProjects, resolveProject } = require('../services/codex-projects');
+const { getCatalog, getProjects, resolveProject, historyPage } = require('../services/codex-projects');
 const { readTranscript, sendTranscript } = require('../services/codex-transcript');
 const { history, pathKey } = require('../services/codex-history');
 
@@ -98,9 +98,11 @@ module.exports = function (sessionManager) {
   router.get('/projects', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const result = await getProjects();
-      if (process.env.HUB_CODEX_YOLO === '1') result.unrestricted = true;
-      res.json(result);
+      if (req.query.view === 'tree') {
+        const { sections } = await getCatalog(sessionManager.list());
+        return res.set('X-TTYD-Directory','1').json({ sections });
+      }
+      res.json(await getProjects());
     }
     catch { res.status(500).json({ error: '无法读取项目列表，请稍后刷新' }); }
   });
@@ -108,17 +110,7 @@ module.exports = function (sessionManager) {
   router.get('/codex-history', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const cwd = await resolveProject(req.query.cwd);
-      const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 200).toLowerCase() : '';
-      const offset = Number(req.query.offset || 0);
-      if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效的分页位置');
-      const rows = (await history().load()).filter(x => pathKey(x.cwd) === pathKey(cwd) && (!q || `${x.title} ${x.id}`.toLowerCase().includes(q)));
-      const sessions = rows.slice(offset, offset + 50).map(({ rolloutPath, ...row }) => {
-        const linked = sessionManager.list().find(x => x.shell === 'codex' && x.cwd && pathKey(x.cwd) === pathKey(cwd) &&
-          matchesThread(x, row.id) && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now()));
-        return { ...row, hubSession: linked ? { name: linked.name, status: linked.status, archived: !!linked.archivedAt } : null };
-      });
-      res.json({ sessions, total: rows.length, nextOffset: offset + sessions.length < rows.length ? offset + sessions.length : null });
+      res.json(await historyPage(req.query, sessionManager.list()));
     } catch (err) { res.status(err.status || 400).json({ error: err.message }); }
   });
 

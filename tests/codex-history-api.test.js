@@ -43,6 +43,15 @@ test('Project/history API supports search, pagination, previews, resume validati
     return { status: r.status, data: await r.json(), cache: r.headers.get('cache-control') };
   }
   assert.ok((await request('/projects')).data.projects.some(x => x.path === project && x.sessionCount === 55));
+  const tree = await request('/projects?view=tree');
+  assert.equal(tree.cache,'no-store');
+  assert.doesNotMatch(JSON.stringify(tree.data), /unrestricted|rolloutPath/);
+  const branch = tree.data.sections.flatMap(g => g.items).find(p => p.roots?.includes(project));
+  assert.equal(branch.sessionCount,55);
+  const page = await request('/codex-history?project=' + branch.id + '&offset=50');
+  assert.equal(page.data.sessions.length,5);
+  assert.equal(page.data.sessions[0].cwd,project);
+  assert.equal((await request('/codex-history?project=unknown')).status,400);
   const query = '?cwd=' + encodeURIComponent(project);
   const first = await request('/codex-history' + query);
   assert.equal(first.status, 200); assert.equal(first.data.sessions.length, 50); assert.equal(first.data.nextOffset, 50);
