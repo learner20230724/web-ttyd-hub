@@ -19,10 +19,13 @@ instructions or tool output; text is escaped rather than rendered as HTML.
 ## Directory
 
 The directory reads local project names, assignments and order from the desktop
-settings database in read-only mode. Windows can reuse the device's shared
-ProjectLayout file when it belongs to the default Codex home. Otherwise the Hub
-uses an unambiguous local desktop layout and leaves unrelated account views
-separate. Refresh the directory after rearranging the desktop sidebar.
+settings database in read-only mode. For the default Codex home, Windows can
+reuse its shared ProjectLayout file. On macOS the local sync worker can publish
+`~/.local/share/codex-project-layout/layout.json` with section order and
+membership mapped to Mac project IDs. The Hub keeps the Mac's own projects
+under **项目** and reads pins, folders and history from that Mac. With no
+usable shared layout it uses an unambiguous desktop view and keeps account
+views separate. Refresh the directory after rearranging the desktop sidebar.
 
 Projects may share roots or contain several folders. An explicit thread
 assignment takes priority over a unique directory match. Pinned or directly

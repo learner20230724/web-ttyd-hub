@@ -34,6 +34,32 @@ function nativeLayout(sidebars, pins) {
   return { groups, itemLists, order: view.sectionOrder, pinOrder: pins };
 }
 
+// A Mac's local sync worker translates the shared project IDs before publishing
+// this file. Take only the section order and membership. Paths, names of
+// projects, pins and threads always belong to the target desktop.
+function macLayout(doc, state) {
+  const layout = object(doc.layout);
+  if (doc.schemaVersion !== 1 || doc.source !== 'Windows' ||
+      !Array.isArray(layout.order) || !Array.isArray(layout.projectOrder)) return;
+  const locals = object(state['local-projects']);
+  const managed = new Set(layout.projectOrder.filter(k => typeof k === 'string' &&
+    k.startsWith(PROJECT) && Object.hasOwn(locals, k.slice(PROJECT.length))));
+  const groups = new Map(), owner = new Map();
+  for (const key of layout.order) {
+    if (typeof key !== 'string' || !key.startsWith('custom:')) continue;
+    const id = key.slice(7), items = layout.itemLists?.[id];
+    const name = title(layout.groups?.[id]?.name);
+    if (!id || groups.has(id) || !name || path.win32.isAbsolute(name) || !Array.isArray(items)) return;
+    groups.set(id, { name });
+    // A project claimed by multiple sections stays in the Mac's own list.
+    for (const k of new Set(items)) if (managed.has(k)) owner.set(k, owner.has(k) ? null : id);
+  }
+  if (![...owner.values()].some(Boolean)) return;
+  const itemLists = Object.fromEntries([...groups.keys()].map(id =>
+    [id, layout.itemLists[id].filter(k => owner.get(k) === id)]));
+  return { groups: Object.fromEntries(groups), order: layout.order, itemLists, pinOrder: state['pinned-thread-ids'] };
+}
+
 function readDesktop(home) {
   const file = path.join(home, '.codex-global-state.sqlite');
   const values = {}, sidebars = [];
@@ -57,6 +83,11 @@ function readDesktop(home) {
   const state = values['local-projects'] ? values : { ...jsonFile(path.join(home, '.codex-global-state.json')), ...values };
   if (!sidebars.length) sidebars.push(...Object.values(object(state['sidebar-custom-sections-v3'])).filter(s => s?.sections));
   const standard = pathKey(home) === pathKey(path.join(os.homedir(), '.codex'));
+  if (standard && process.platform === 'darwin') {
+    const file = path.join(os.homedir(), '.local/share/codex-project-layout/layout.json');
+    const layout = macLayout(jsonFile(file), state);
+    if (layout) return { state, layout, projectsLabel: '项目' };
+  }
   const shared = standard && process.platform === 'win32' && process.env.LOCALAPPDATA
     ? jsonFile(path.join(process.env.LOCALAPPDATA, 'HyperCodex', 'ProjectLayout', 'layout.json')).layout : null;
   const layout = shared?.groups && shared.itemLists && list(shared.projectOrder).some(k =>
@@ -67,7 +98,7 @@ function readDesktop(home) {
 
 // Keep the validated working directory on each thread. A project can have
 // several roots, and an explicit desktop assignment can override its cwd.
-function organize({ state, layout }, paths, rows, sessions = []) {
+function organize({ state, layout, projectsLabel }, paths, rows, sessions = []) {
   const available = new Map(paths.map(p => [pathKey(p.path), p]));
   const locals = object(state['local-projects']);
   const assignment = object(state['thread-project-assignments']);
@@ -125,7 +156,7 @@ function organize({ state, layout }, paths, rows, sessions = []) {
     const h = k.slice(7);
     if (Object.hasOwn(groups, h)) section(idFor(k), title(groups[h]?.name, '未命名分区'), layout.itemLists?.[h]);
   }
-  section('projects', sections.length ? '未分组项目' : '项目', [...projects.keys()]);
+  section('projects', projectsLabel || (sections.length ? '未分组项目' : '项目'), [...projects.keys()]);
   const other = new Map();
   function fallback(k) {
     const p = available.get(k);
